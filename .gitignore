@@ -1,0 +1,15 @@
+# macOS
+.DS_Store
+
+# Blood compiler stores & fetched package caches
+.blood/
+
+# Compiled binaries
+hyperflux/hyperflux
+ui-showcase/prism
+hello-world/hello_world
+
+# Recorded video clips
+hyperflux/recordings/
+*.mp4
+*.mov

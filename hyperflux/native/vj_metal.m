@@ -1,0 +1,861 @@
+// Native Apple Silicon 4K Metal Renderer + Crisp Interactive Frosted-Glass HUD for Hyperflux.
+// Features:
+//   - 4-Pass 4K Metal GPU pipeline (16,384 compute particles, 4 cross-morphing 3D SDF worlds,
+//     ping-pong temporal feedback, bloom, chromatic aberration, ACES tonemap)
+//   - Live mouse/trackpad interaction on the 3D stage (move/drag to steer camera, click for Drop Blast,
+//     scroll to tune visual intensity)
+//   - Collapsible native frosted-glass HUD (toggled with H) with crystal-clear audio source & live
+//     signal meter, active scene/palette/BPM/FPS readouts, and clickable hotkey buttons
+
+#include "vj_abi.h"
+#include "vj_shaders_inc.h"
+
+#import <AppKit/AppKit.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#define VJ_PARTICLE_COUNT 16384u
+
+typedef struct VjParticle {
+    float pos[4];
+    float vel[4];
+} VjParticle;
+
+// --- Custom Metal NSView capturing keyboard + mouse/trackpad interaction cleanly ---
+@interface VjMetalView : NSView
+@property (nonatomic, assign) VjInput pendingInput;
+@property (nonatomic, assign) float pointerX;
+@property (nonatomic, assign) float pointerY;
+@property (nonatomic, assign) BOOL pointerInside;
+@property (nonatomic, strong) NSTrackingArea *trackingArea;
+@end
+
+@implementation VjMetalView
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self) {
+        self.wantsLayer = YES;
+        memset(&_pendingInput, 0, sizeof(_pendingInput));
+        _pendingInput.scene_key = -1;
+    }
+    return self;
+}
+
+- (CALayer *)makeBackingLayer {
+    return [CAMetalLayer layer];
+}
+
+- (BOOL)acceptsFirstResponder {
+    return YES;
+}
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (_trackingArea) {
+        [self removeTrackingArea:_trackingArea];
+    }
+    _trackingArea = [[NSTrackingArea alloc]
+        initWithRect:self.bounds
+             options:(NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect)
+               owner:self
+            userInfo:nil];
+    [self addTrackingArea:_trackingArea];
+}
+
+- (void)updatePointerFromEvent:(NSEvent *)event {
+    NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+    CGFloat w = self.bounds.size.width > 1.0 ? self.bounds.size.width : 1.0;
+    CGFloat h = self.bounds.size.height > 1.0 ? self.bounds.size.height : 1.0;
+    float nx = (float)((pt.x / w) * 2.0 - 1.0);
+    float ny = (float)(1.0 - (pt.y / h) * 2.0);
+    if (nx < -1.0f) nx = -1.0f;
+    if (nx > 1.0f) nx = 1.0f;
+    if (ny < -1.0f) ny = -1.0f;
+    if (ny > 1.0f) ny = 1.0f;
+    _pointerX = nx;
+    _pointerY = ny;
+    _pointerInside = YES;
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    [self updatePointerFromEvent:event];
+}
+
+- (void)mouseMoved:(NSEvent *)event {
+    [self updatePointerFromEvent:event];
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    [self updatePointerFromEvent:event];
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    _pointerInside = NO;
+    _pointerX = 0.0f;
+    _pointerY = 0.0f;
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    [self updatePointerFromEvent:event];
+    [self.window makeFirstResponder:self];
+    _pendingInput.drop_trigger = 1;
+}
+
+- (void)scrollWheel:(NSEvent *)event {
+    _pendingInput.scroll_dy += (float)event.scrollingDeltaY;
+}
+
+- (void)keyDown:(NSEvent *)event {
+    NSString *chars = [[event charactersIgnoringModifiers] lowercaseString];
+    if (chars.length == 0) return;
+    unichar ch = [chars characterAtIndex:0];
+
+    if (event.keyCode == 53 || ch == 'q') {
+        _pendingInput.quit = 1;
+    } else if (ch == 'f') {
+        _pendingInput.fullscreen_toggled = 1;
+        [self.window toggleFullScreen:nil];
+    } else if (ch == '0') {
+        _pendingInput.scene_key = 0;
+    } else if (ch == '1') {
+        _pendingInput.scene_key = 1;
+    } else if (ch == '2') {
+        _pendingInput.scene_key = 2;
+    } else if (ch == '3') {
+        _pendingInput.scene_key = 3;
+    } else if (ch == '4') {
+        _pendingInput.scene_key = 4;
+    } else if (ch == '5') {
+        _pendingInput.scene_key = 5;
+    } else if (ch == '6') {
+        _pendingInput.scene_key = 6;
+    } else if (ch == '7') {
+        _pendingInput.scene_key = 7;
+    } else if (ch == '8') {
+        _pendingInput.scene_key = 8;
+    } else if (ch == 'k') {
+        _pendingInput.flags |= 4u; // cycle_kaleido
+    } else if (ch == 'e') {
+        _pendingInput.flags |= 8u; // cycle_fx
+    } else if (ch == 'c') {
+        _pendingInput.flags |= 16u; // cycle_color_spread
+    } else if (ch == 'p') {
+        _pendingInput.palette_next = 1;
+    } else if (ch == 'm') {
+        _pendingInput.audio_mode_next = 1;
+    } else if (ch == ' ') {
+        _pendingInput.drop_trigger = 1;
+    } else if (ch == 'h') {
+        _pendingInput.toggle_hud = 1;
+    } else if (ch == 'b') {
+        _pendingInput.toggle_blackout = 1;
+    } else if (ch == 'r') {
+        _pendingInput.flags |= 2u; // toggle_record
+    }
+}
+
+// Clickable HUD button actions (keeps keyboard focus on the Metal stage!)
+- (void)onBtnFullscreen:(id)sender { (void)sender; _pendingInput.fullscreen_toggled = 1; [self.window toggleFullScreen:nil]; [self.window makeFirstResponder:self]; }
+- (void)onBtnAuto:(id)sender       { (void)sender; _pendingInput.scene_key = 0; [self.window makeFirstResponder:self]; }
+- (void)onBtnScene1:(id)sender     { (void)sender; _pendingInput.scene_key = 1; [self.window makeFirstResponder:self]; }
+- (void)onBtnScene2:(id)sender     { (void)sender; _pendingInput.scene_key = 2; [self.window makeFirstResponder:self]; }
+- (void)onBtnScene3:(id)sender     { (void)sender; _pendingInput.scene_key = 3; [self.window makeFirstResponder:self]; }
+- (void)onBtnScene4:(id)sender     { (void)sender; _pendingInput.scene_key = 4; [self.window makeFirstResponder:self]; }
+- (void)onBtnScene5:(id)sender     { (void)sender; _pendingInput.scene_key = 5; [self.window makeFirstResponder:self]; }
+- (void)onBtnScene6:(id)sender     { (void)sender; _pendingInput.scene_key = 6; [self.window makeFirstResponder:self]; }
+- (void)onBtnScene7:(id)sender     { (void)sender; _pendingInput.scene_key = 7; [self.window makeFirstResponder:self]; }
+- (void)onBtnScene8:(id)sender     { (void)sender; _pendingInput.scene_key = 8; [self.window makeFirstResponder:self]; }
+- (void)onBtnKaleido:(id)sender    { (void)sender; _pendingInput.flags |= 4u; [self.window makeFirstResponder:self]; }
+- (void)onBtnFx:(id)sender         { (void)sender; _pendingInput.flags |= 8u; [self.window makeFirstResponder:self]; }
+- (void)onBtnColors:(id)sender     { (void)sender; _pendingInput.flags |= 16u; [self.window makeFirstResponder:self]; }
+- (void)onBtnPalette:(id)sender    { (void)sender; _pendingInput.palette_next = 1; [self.window makeFirstResponder:self]; }
+- (void)onBtnAudio:(id)sender      { (void)sender; _pendingInput.audio_mode_next = 1; [self.window makeFirstResponder:self]; }
+- (void)onBtnDrop:(id)sender       { (void)sender; _pendingInput.drop_trigger = 1; [self.window makeFirstResponder:self]; }
+- (void)onBtnRec:(id)sender        { (void)sender; _pendingInput.flags |= 2u; [self.window makeFirstResponder:self]; }
+- (void)onBtnBlackout:(id)sender   { (void)sender; _pendingInput.toggle_blackout = 1; [self.window makeFirstResponder:self]; }
+- (void)onBtnHideHud:(id)sender    { (void)sender; _pendingInput.toggle_hud = 1; [self.window makeFirstResponder:self]; }
+@end
+
+@interface VjWindowDelegate : NSObject <NSWindowDelegate>
+@property (nonatomic, assign) BOOL closed;
+@end
+
+@implementation VjWindowDelegate
+- (void)windowWillClose:(NSNotification *)notification {
+    (void)notification;
+    self.closed = YES;
+}
+@end
+
+// --- Metal Renderer + HUD State ---
+static struct {
+    NSWindow *window;
+    VjMetalView *view;
+    VjWindowDelegate *delegate;
+    CAMetalLayer *layer;
+    NSVisualEffectView *hudBar;
+    NSTextField *audioLabel;
+    NSTextField *sceneLabel;
+    NSTextField *perfLabel;
+    NSTextField *hintLabel;
+    NSButton *autoBtn;
+    NSButton *sceneBtns[8];
+    NSButton *paletteBtn;
+    NSButton *colorsBtn;
+    NSButton *kaleidoBtn;
+    NSButton *fxBtn;
+    NSButton *audioBtn;
+    NSButton *blackoutBtn;
+    NSButton *recButton;
+    double lastHudUpdate;
+    double savedToastUntil;
+    char savedClipName[128];
+
+    id<MTLDevice> device;
+    id<MTLCommandQueue> queue;
+    id<MTLComputePipelineState> particleCompute;
+    id<MTLRenderPipelineState> raymarchPipe;
+    id<MTLRenderPipelineState> particlePipe;
+    id<MTLRenderPipelineState> compositePipe;
+    id<MTLBuffer> particleBuf;
+    id<MTLTexture> hdrTex[2];
+    id<MTLTexture> recordTex;
+    uint32_t hdrIdx;
+    uint32_t texW;
+    uint32_t texH;
+    double lastTime;
+    float smoothFps;
+    BOOL ready;
+} g_vj;
+
+static NSTextField *make_hud_label(NSFont *font, NSColor *color, NSTextAlignment align) {
+    NSTextField *tf = [[NSTextField alloc] initWithFrame:NSZeroRect];
+    tf.editable = NO;
+    tf.selectable = NO;
+    tf.bordered = NO;
+    tf.drawsBackground = NO;
+    tf.font = font;
+    tf.textColor = color;
+    tf.alignment = align;
+    tf.translatesAutoresizingMaskIntoConstraints = NO;
+    return tf;
+}
+
+static NSButton *make_hud_btn(NSString *title, id target, SEL action) {
+    NSButton *btn = [NSButton buttonWithTitle:title target:target action:action];
+    btn.bezelStyle = NSBezelStyleInline;
+    btn.bordered = YES;
+    btn.font = [NSFont monospacedSystemFontOfSize:11.0 weight:NSFontWeightMedium];
+    btn.contentTintColor = [NSColor colorWithWhite:0.95 alpha:1.0];
+    btn.translatesAutoresizingMaskIntoConstraints = NO;
+    btn.refusesFirstResponder = YES;
+    return btn;
+}
+
+static void build_hud_overlay(VjMetalView *parent) {
+    NSVisualEffectView *bar = [[NSVisualEffectView alloc] initWithFrame:NSZeroRect];
+    bar.material = NSVisualEffectMaterialHUDWindow;
+    bar.blendingMode = NSVisualEffectBlendingModeWithinWindow;
+    bar.state = NSVisualEffectStateActive;
+    bar.appearance = [NSAppearance appearanceNamed:NSAppearanceNameVibrantDark];
+    bar.wantsLayer = YES;
+    bar.layer.cornerRadius = 14.0;
+    bar.layer.borderWidth = 1.0;
+    bar.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.16].CGColor;
+    bar.translatesAutoresizingMaskIntoConstraints = NO;
+
+    NSFont *monoBold = [NSFont monospacedSystemFontOfSize:12.0 weight:NSFontWeightBold];
+    NSFont *monoMed  = [NSFont monospacedSystemFontOfSize:11.5 weight:NSFontWeightMedium];
+    NSFont *hintFont = [NSFont systemFontOfSize:10.5 weight:NSFontWeightRegular];
+
+    g_vj.audioLabel = make_hud_label(monoBold, [NSColor colorWithRed:0.25 green:0.95 blue:1.0 alpha:1.0], NSTextAlignmentLeft);
+    g_vj.sceneLabel = make_hud_label(monoBold, [NSColor colorWithWhite:0.96 alpha:1.0], NSTextAlignmentCenter);
+    g_vj.perfLabel  = make_hud_label(monoMed,  [NSColor colorWithWhite:0.74 alpha:1.0], NSTextAlignmentRight);
+    g_vj.hintLabel  = make_hud_label(hintFont, [NSColor colorWithWhite:0.65 alpha:1.0], NSTextAlignmentCenter);
+    g_vj.hintLabel.stringValue = @"1-4 Geometric · 5-8 Organic · [C] Color Count (1-Tone/2-Tone/Triad/Rainbow) · [K] Kaleido · [E] FX · [R] Rec MP4 · [H] Hide";
+
+    NSStackView *topRow = [NSStackView stackViewWithViews:@[g_vj.audioLabel, g_vj.sceneLabel, g_vj.perfLabel]];
+    topRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    topRow.distribution = NSStackViewDistributionEqualSpacing;
+    topRow.alignment = NSLayoutAttributeCenterY;
+    topRow.translatesAutoresizingMaskIntoConstraints = NO;
+
+    g_vj.recButton   = make_hud_btn(@"[R] Rec",      parent, @selector(onBtnRec:));
+    g_vj.autoBtn     = make_hud_btn(@"[0] Auto",     parent, @selector(onBtnAuto:));
+    g_vj.sceneBtns[0] = make_hud_btn(@"[1] Tunnel",  parent, @selector(onBtnScene1:));
+    g_vj.sceneBtns[1] = make_hud_btn(@"[2] Fractal", parent, @selector(onBtnScene2:));
+    g_vj.sceneBtns[2] = make_hud_btn(@"[3] Lattice", parent, @selector(onBtnScene3:));
+    g_vj.sceneBtns[3] = make_hud_btn(@"[4] Vortex",  parent, @selector(onBtnScene4:));
+    g_vj.sceneBtns[4] = make_hud_btn(@"[5] Jelly",   parent, @selector(onBtnScene5:));
+    g_vj.sceneBtns[5] = make_hud_btn(@"[6] Coral",   parent, @selector(onBtnScene6:));
+    g_vj.sceneBtns[6] = make_hud_btn(@"[7] Nebula",  parent, @selector(onBtnScene7:));
+    g_vj.sceneBtns[7] = make_hud_btn(@"[8] Mycelia", parent, @selector(onBtnScene8:));
+
+    NSStackView *sceneRow = [NSStackView stackViewWithViews:@[
+        g_vj.autoBtn,
+        g_vj.sceneBtns[0], g_vj.sceneBtns[1], g_vj.sceneBtns[2], g_vj.sceneBtns[3],
+        g_vj.sceneBtns[4], g_vj.sceneBtns[5], g_vj.sceneBtns[6], g_vj.sceneBtns[7],
+    ]];
+    sceneRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    sceneRow.spacing = 5.0;
+    sceneRow.alignment = NSLayoutAttributeCenterY;
+    sceneRow.translatesAutoresizingMaskIntoConstraints = NO;
+
+    g_vj.paletteBtn  = make_hud_btn(@"[P] BLOOD",    parent, @selector(onBtnPalette:));
+    g_vj.colorsBtn   = make_hud_btn(@"[C] 3-TONE",   parent, @selector(onBtnColors:));
+    g_vj.kaleidoBtn  = make_hud_btn(@"[K] K:OFF",    parent, @selector(onBtnKaleido:));
+    g_vj.fxBtn       = make_hud_btn(@"[E] FX:OFF",   parent, @selector(onBtnFx:));
+    g_vj.audioBtn    = make_hud_btn(@"[M] AUTO",     parent, @selector(onBtnAudio:));
+    g_vj.blackoutBtn = make_hud_btn(@"[B] Black",    parent, @selector(onBtnBlackout:));
+
+    NSStackView *btnRow = [NSStackView stackViewWithViews:@[
+        make_hud_btn(@"[F] Full",     parent, @selector(onBtnFullscreen:)),
+        g_vj.paletteBtn,
+        g_vj.colorsBtn,
+        g_vj.kaleidoBtn,
+        g_vj.fxBtn,
+        g_vj.audioBtn,
+        make_hud_btn(@"[Space] Drop", parent, @selector(onBtnDrop:)),
+        g_vj.recButton,
+        g_vj.blackoutBtn,
+        make_hud_btn(@"[H] Hide",     parent, @selector(onBtnHideHud:)),
+    ]];
+    btnRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    btnRow.spacing = 5.0;
+    btnRow.alignment = NSLayoutAttributeCenterY;
+    btnRow.translatesAutoresizingMaskIntoConstraints = NO;
+
+    NSStackView *col = [NSStackView stackViewWithViews:@[topRow, sceneRow, btnRow, g_vj.hintLabel]];
+    col.orientation = NSUserInterfaceLayoutOrientationVertical;
+    col.spacing = 6.0;
+    col.alignment = NSLayoutAttributeCenterX;
+    col.translatesAutoresizingMaskIntoConstraints = NO;
+
+    [bar addSubview:col];
+    [parent addSubview:bar];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [bar.centerXAnchor constraintEqualToAnchor:parent.centerXAnchor],
+        [bar.bottomAnchor constraintEqualToAnchor:parent.bottomAnchor constant:-18.0],
+        [bar.leadingAnchor constraintGreaterThanOrEqualToAnchor:parent.leadingAnchor constant:16.0],
+        [bar.trailingAnchor constraintLessThanOrEqualToAnchor:parent.trailingAnchor constant:-16.0],
+
+        [col.topAnchor constraintEqualToAnchor:bar.topAnchor constant:10.0],
+        [col.bottomAnchor constraintEqualToAnchor:bar.bottomAnchor constant:-9.0],
+        [col.leadingAnchor constraintEqualToAnchor:bar.leadingAnchor constant:16.0],
+        [col.trailingAnchor constraintEqualToAnchor:bar.trailingAnchor constant:-16.0],
+
+        [topRow.widthAnchor constraintEqualToAnchor:col.widthAnchor],
+    ]];
+
+    g_vj.hudBar = bar;
+}
+
+static void update_hud_text(const VjFrame *u) {
+    if (!g_vj.hudBar) return;
+    g_vj.hudBar.hidden = (u->hud_visible == 0u);
+    if (u->hud_visible == 0u) return;
+
+    double now = CACurrentMediaTime();
+    if (now - g_vj.lastHudUpdate < 0.08) return; // ~12 Hz crisp UI text refresh
+    g_vj.lastHudUpdate = now;
+
+    // Build live 8-step meter bar string from input_level
+    int filled = (int)lroundf(fminf(fmaxf(u->input_level * 8.0f, 0.0f), 8.0f));
+    char meter[32];
+    int pos = 0;
+    for (int i = 0; i < 8; i++) {
+        if (i < filled) {
+            meter[pos++] = (char)0xE2; meter[pos++] = (char)0x96; meter[pos++] = (char)0x88; // █
+        } else {
+            meter[pos++] = (char)0xE2; meter[pos++] = (char)0x96; meter[pos++] = (char)0x91; // ░
+        }
+    }
+    meter[pos] = '\0';
+
+    if (u->audio_source == 0u) {
+        g_vj.audioLabel.textColor = [NSColor colorWithRed:0.20 green:0.95 blue:1.0 alpha:1.0];
+        g_vj.audioLabel.stringValue = [NSString stringWithFormat:@"● SYS AUDIO LIVE  %s", meter];
+    } else if (u->audio_source == 1u) {
+        g_vj.audioLabel.textColor = [NSColor colorWithRed:0.30 green:0.96 blue:0.55 alpha:1.0];
+        g_vj.audioLabel.stringValue = [NSString stringWithFormat:@"● MIC LIVE  %s", meter];
+    } else if (u->audio_source == 3u) {
+        g_vj.audioLabel.textColor = [NSColor colorWithRed:1.0 green:0.78 blue:0.25 alpha:1.0];
+        g_vj.audioLabel.stringValue = [NSString stringWithFormat:@"● LIVE ONLY · PLAY AUDIO  %s", meter];
+    } else {
+        g_vj.audioLabel.textColor = [NSColor colorWithRed:1.0 green:0.36 blue:0.52 alpha:1.0];
+        const char *why = (u->audio_mode == 2u) ? "SYNTH LOCKED" : "AUTO-BEAT (SILENT)";
+        g_vj.audioLabel.stringValue = [NSString stringWithFormat:@"● %s  %s", why, meter];
+    }
+
+    static const char *kScenes[8] = {
+        "1 TUNNEL", "2 FRACTAL", "3 LATTICE", "4 VORTEX",
+        "5 JELLY", "6 CORAL", "7 NEBULA", "8 MYCELIUM"
+    };
+    static const char *kPalettes[8] = {
+        "BLOOD NEON", "CYBER ACID", "ULTRAVIOLET", "SOLAR MELT",
+        "DEEP ABYSS", "BIOLUME", "MYCELIA", "SAKURA"
+    };
+    static const char *kFxNames[4] = { "", " · LIQUID", " · PRISM", " · LASER" };
+    static const char *kColorNames[4] = { "1-TONE", "2-TONE", "3-TONE", "RAINBOW" };
+    uint32_t sa = (u->scene_morph > 0.01f && u->scene_b < 8u) ? u->scene_b : (u->scene_a < 8u ? u->scene_a : 0u);
+    uint32_t pa = (u->palette_morph > 0.01f && u->palette_b < 8u) ? u->palette_b : (u->palette_a < 8u ? u->palette_a : 0u);
+    uint32_t fxm = u->fx_flags & 0xFFu;
+    uint32_t kfolds = (u->fx_flags >> 8u) & 0xFFu;
+    uint32_t cspread = (u->fx_flags >> 16u) & 0xFFu;
+    const char *modeStr = u->auto_vj ? "AUTO-VJ" : "MANUAL";
+    const char *cStr = kColorNames[cspread < 4u ? cspread : 2u];
+    if (kfolds >= 4u) {
+        g_vj.sceneLabel.stringValue = [NSString stringWithFormat:@"%s · %s · %s [%s] · K%u%s",
+                                       modeStr, kScenes[sa], kPalettes[pa], cStr, kfolds, kFxNames[fxm < 4u ? fxm : 0u]];
+    } else {
+        g_vj.sceneLabel.stringValue = [NSString stringWithFormat:@"%s · %s · %s [%s]%s",
+                                       modeStr, kScenes[sa], kPalettes[pa], cStr, kFxNames[fxm < 4u ? fxm : 0u]];
+    }
+
+    static const char *kPalShort[8] = {
+        "BLOOD", "CYBER", "ULTRA", "SOLAR",
+        "ABYSS", "BIOLUME", "MYCELIA", "SAKURA"
+    };
+    static const char *kFxShort[4] = { "FX:OFF", "LIQUID", "PRISM", "LASER" };
+    static const char *kAudioModeShort[3] = { "AUTO", "LIVE", "SYNTH" };
+    NSColor *dimCol = [NSColor colorWithWhite:0.78 alpha:1.0];
+    NSColor *cyanCol = [NSColor colorWithRed:0.22 green:0.95 blue:1.0 alpha:1.0];
+    NSColor *greenCol = [NSColor colorWithRed:0.30 green:0.96 blue:0.60 alpha:1.0];
+    NSColor *pinkCol = [NSColor colorWithRed:1.0 green:0.42 blue:0.78 alpha:1.0];
+    NSColor *goldCol = [NSColor colorWithRed:1.0 green:0.82 blue:0.28 alpha:1.0];
+
+    if (g_vj.autoBtn) {
+        g_vj.autoBtn.contentTintColor = u->auto_vj ? greenCol : dimCol;
+    }
+    for (uint32_t i = 0; i < 8u; i++) {
+        if (g_vj.sceneBtns[i]) {
+            g_vj.sceneBtns[i].contentTintColor = (i == sa) ? cyanCol : dimCol;
+        }
+    }
+    if (g_vj.paletteBtn) {
+        g_vj.paletteBtn.title = [NSString stringWithFormat:@"[P] %s", kPalShort[pa]];
+        g_vj.paletteBtn.contentTintColor = pinkCol;
+    }
+    if (g_vj.colorsBtn) {
+        g_vj.colorsBtn.title = [NSString stringWithFormat:@"[C] %s", cStr];
+        g_vj.colorsBtn.contentTintColor = (cspread == 3u) ? goldCol : (cspread == 2u ? cyanCol : dimCol);
+    }
+    if (g_vj.kaleidoBtn) {
+        g_vj.kaleidoBtn.title = kfolds >= 4u ? [NSString stringWithFormat:@"[K] K:%u×", kfolds] : @"[K] K:OFF";
+        g_vj.kaleidoBtn.contentTintColor = kfolds >= 4u ? cyanCol : dimCol;
+    }
+    if (g_vj.fxBtn) {
+        g_vj.fxBtn.title = [NSString stringWithFormat:@"[E] %s", kFxShort[fxm < 4u ? fxm : 0u]];
+        g_vj.fxBtn.contentTintColor = fxm > 0u ? cyanCol : dimCol;
+    }
+    if (g_vj.audioBtn) {
+        uint32_t am = u->audio_mode < 3u ? u->audio_mode : 0u;
+        g_vj.audioBtn.title = [NSString stringWithFormat:@"[M] %s", kAudioModeShort[am]];
+        g_vj.audioBtn.contentTintColor = (am == 1u) ? cyanCol : (am == 2u ? pinkCol : greenCol);
+    }
+    if (g_vj.blackoutBtn) {
+        g_vj.blackoutBtn.contentTintColor = u->blackout > 0.5f ? goldCol : dimCol;
+    }
+
+    float bpm = (float)u->bpm_x10 * 0.1f;
+    if (vj_rec_is_active()) {
+        int sec = (int)vj_rec_elapsed_sec();
+        int mm = sec / 60;
+        int ss = sec % 60;
+        g_vj.perfLabel.textColor = [NSColor colorWithRed:1.0 green:0.28 blue:0.32 alpha:1.0];
+        g_vj.perfLabel.stringValue = [NSString stringWithFormat:@"● REC %02d:%02d · %.0f FPS · %.0f×%.0f",
+                                      mm, ss, u->fps, u->width, u->height];
+        if (g_vj.recButton) {
+            g_vj.recButton.title = @"[R] Stop Rec";
+            g_vj.recButton.contentTintColor = [NSColor colorWithRed:1.0 green:0.32 blue:0.35 alpha:1.0];
+        }
+    } else if (now < g_vj.savedToastUntil && g_vj.savedClipName[0] != '\0') {
+        g_vj.perfLabel.textColor = [NSColor colorWithRed:0.30 green:0.96 blue:0.58 alpha:1.0];
+        g_vj.perfLabel.stringValue = [NSString stringWithFormat:@"✓ SAVED %s", g_vj.savedClipName];
+        if (g_vj.recButton) {
+            g_vj.recButton.title = @"[R] Rec MP4";
+            g_vj.recButton.contentTintColor = [NSColor colorWithWhite:0.95 alpha:1.0];
+        }
+    } else {
+        g_vj.perfLabel.textColor = [NSColor colorWithWhite:0.74 alpha:1.0];
+        g_vj.perfLabel.stringValue = [NSString stringWithFormat:@"%.0f FPS · %.0f×%.0f · %.0f BPM · %.1f×",
+                                      u->fps, u->width, u->height, bpm, u->intensity];
+        if (g_vj.recButton) {
+            g_vj.recButton.title = @"[R] Rec MP4";
+            g_vj.recButton.contentTintColor = [NSColor colorWithWhite:0.95 alpha:1.0];
+        }
+    }
+}
+
+static void ensure_hdr_textures(uint32_t w, uint32_t h) {
+    if (w < 64) w = 64;
+    if (h < 64) h = 64;
+    if (g_vj.texW == w && g_vj.texH == h && g_vj.hdrTex[0] && g_vj.hdrTex[1]) {
+        return;
+    }
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor
+        texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                                     width:w
+                                    height:h
+                                 mipmapped:NO];
+    desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    desc.storageMode = MTLStorageModePrivate;
+    g_vj.hdrTex[0] = [g_vj.device newTextureWithDescriptor:desc];
+    g_vj.hdrTex[1] = [g_vj.device newTextureWithDescriptor:desc];
+
+    MTLTextureDescriptor *rdesc = [MTLTextureDescriptor
+        texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                     width:w
+                                    height:h
+                                 mipmapped:NO];
+    rdesc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    rdesc.storageMode = MTLStorageModePrivate;
+    g_vj.recordTex = [g_vj.device newTextureWithDescriptor:rdesc];
+
+    g_vj.texW = w;
+    g_vj.texH = h;
+
+    id<MTLCommandBuffer> cb = [g_vj.queue commandBuffer];
+    for (int i = 0; i < 2; i++) {
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = g_vj.hdrTex[i];
+        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+        [enc endEncoding];
+    }
+    [cb commit];
+}
+
+int32_t vj_open_window(uint32_t w, uint32_t h, uint32_t fullscreen) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+
+        g_vj.device = MTLCreateSystemDefaultDevice();
+        if (!g_vj.device) {
+            fprintf(stderr, "hyperflux: Metal device unavailable\n");
+            return -1;
+        }
+        g_vj.queue = [g_vj.device newCommandQueue];
+
+        NSString *metalSrc = [[NSString alloc] initWithBytes:vj_shaders_metal
+                                                      length:vj_shaders_metal_len
+                                                    encoding:NSUTF8StringEncoding];
+        NSError *err = nil;
+        MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
+        id<MTLLibrary> lib = [g_vj.device newLibraryWithSource:metalSrc options:opts error:&err];
+        if (!lib) {
+            fprintf(stderr, "hyperflux: Metal shader compile error: %s\n",
+                    err ? err.localizedDescription.UTF8String : "unknown");
+            return -2;
+        }
+
+        id<MTLFunction> fnUpdate = [lib newFunctionWithName:@"update_particles"];
+        g_vj.particleCompute = [g_vj.device newComputePipelineStateWithFunction:fnUpdate error:&err];
+        if (!g_vj.particleCompute) return -3;
+
+        MTLRenderPipelineDescriptor *rmDesc = [[MTLRenderPipelineDescriptor alloc] init];
+        rmDesc.vertexFunction = [lib newFunctionWithName:@"fullscreen_vs"];
+        rmDesc.fragmentFunction = [lib newFunctionWithName:@"raymarch_fs"];
+        rmDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+        g_vj.raymarchPipe = [g_vj.device newRenderPipelineStateWithDescriptor:rmDesc error:&err];
+        if (!g_vj.raymarchPipe) return -4;
+
+        MTLRenderPipelineDescriptor *ptDesc = [[MTLRenderPipelineDescriptor alloc] init];
+        ptDesc.vertexFunction = [lib newFunctionWithName:@"particle_vs"];
+        ptDesc.fragmentFunction = [lib newFunctionWithName:@"particle_fs"];
+        ptDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+        ptDesc.colorAttachments[0].blendingEnabled = YES;
+        ptDesc.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+        ptDesc.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOne;
+        ptDesc.colorAttachments[0].rgbBlendOperation = MTLBlendOperationAdd;
+        ptDesc.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+        ptDesc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
+        ptDesc.colorAttachments[0].alphaBlendOperation = MTLBlendOperationAdd;
+        g_vj.particlePipe = [g_vj.device newRenderPipelineStateWithDescriptor:ptDesc error:&err];
+        if (!g_vj.particlePipe) return -5;
+
+        MTLRenderPipelineDescriptor *cpDesc = [[MTLRenderPipelineDescriptor alloc] init];
+        cpDesc.vertexFunction = [lib newFunctionWithName:@"fullscreen_vs"];
+        cpDesc.fragmentFunction = [lib newFunctionWithName:@"composite_fs"];
+        cpDesc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        g_vj.compositePipe = [g_vj.device newRenderPipelineStateWithDescriptor:cpDesc error:&err];
+        if (!g_vj.compositePipe) return -6;
+
+        g_vj.particleBuf = [g_vj.device newBufferWithLength:sizeof(VjParticle) * VJ_PARTICLE_COUNT
+                                                    options:MTLResourceStorageModeShared];
+        VjParticle *pts = (VjParticle *)g_vj.particleBuf.contents;
+        uint32_t rng = 0x9E3779B9u;
+        for (uint32_t i = 0; i < VJ_PARTICLE_COUNT; i++) {
+            rng = rng * 1664525u + 1013904223u;
+            float r1 = (float)(rng & 0xFFFFu) / 65535.0f;
+            rng = rng * 1664525u + 1013904223u;
+            float r2 = (float)(rng & 0xFFFFu) / 65535.0f;
+            rng = rng * 1664525u + 1013904223u;
+            float r3 = (float)(rng & 0xFFFFu) / 65535.0f;
+            float ang = r1 * 6.2831853f;
+            float rad = 0.4f + sqrtf(r2) * 3.6f;
+            pts[i].pos[0] = cosf(ang) * rad;
+            pts[i].pos[1] = sinf(ang) * rad;
+            pts[i].pos[2] = 0.5f + r3 * 16.5f;
+            pts[i].pos[3] = 0.2f + 0.8f * r1;
+            pts[i].vel[0] = -sinf(ang) * 0.5f;
+            pts[i].vel[1] = cosf(ang) * 0.5f;
+            pts[i].vel[2] = -2.2f;
+            pts[i].vel[3] = (float)i / (float)VJ_PARTICLE_COUNT;
+        }
+
+        NSRect rect = NSMakeRect(0, 0, (CGFloat)w, (CGFloat)h);
+        NSWindowStyleMask style = NSWindowStyleMaskTitled
+            | NSWindowStyleMaskClosable
+            | NSWindowStyleMaskMiniaturizable
+            | NSWindowStyleMaskResizable;
+        g_vj.window = [[NSWindow alloc] initWithContentRect:rect
+                                                  styleMask:style
+                                                    backing:NSBackingStoreBuffered
+                                                      defer:NO];
+        g_vj.window.title = @"HYPERFLUX · Blood 4K Metal VJ";
+        g_vj.window.backgroundColor = [NSColor blackColor];
+        g_vj.window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+        g_vj.window.acceptsMouseMovedEvents = YES;
+        [g_vj.window center];
+
+        g_vj.delegate = [[VjWindowDelegate alloc] init];
+        g_vj.window.delegate = g_vj.delegate;
+
+        g_vj.view = [[VjMetalView alloc] initWithFrame:rect];
+        g_vj.view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        g_vj.window.contentView = g_vj.view;
+        build_hud_overlay(g_vj.view);
+
+        g_vj.layer = (CAMetalLayer *)g_vj.view.layer;
+        g_vj.layer.device = g_vj.device;
+        g_vj.layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        g_vj.layer.framebufferOnly = YES;
+        g_vj.layer.displaySyncEnabled = YES;
+
+        CGFloat scale = g_vj.window.backingScaleFactor > 0.0 ? g_vj.window.backingScaleFactor : 2.0;
+        g_vj.layer.contentsScale = scale;
+        g_vj.layer.drawableSize = CGSizeMake(rect.size.width * scale, rect.size.height * scale);
+        ensure_hdr_textures((uint32_t)g_vj.layer.drawableSize.width, (uint32_t)g_vj.layer.drawableSize.height);
+
+        [g_vj.window makeKeyAndOrderFront:nil];
+        [g_vj.window makeFirstResponder:g_vj.view];
+        [NSApp activateIgnoringOtherApps:YES];
+
+        if (fullscreen) {
+            [g_vj.window toggleFullScreen:nil];
+        }
+
+        g_vj.lastTime = CACurrentMediaTime();
+        g_vj.lastHudUpdate = 0.0;
+        g_vj.smoothFps = 60.0f;
+        g_vj.ready = YES;
+        return 0;
+    }
+}
+
+int32_t vj_poll_events(VjInput *out) {
+    if (!out || !g_vj.ready) return -1;
+    @autoreleasepool {
+        NSEvent *ev = nil;
+        while ((ev = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                        untilDate:[NSDate distantPast]
+                                           inMode:NSDefaultRunLoopMode
+                                          dequeue:YES]) != nil) {
+            [NSApp sendEvent:ev];
+        }
+        [NSApp updateWindows];
+
+        VjInput cur = g_vj.view.pendingInput;
+        VjInput cleared;
+        memset(&cleared, 0, sizeof(cleared));
+        cleared.scene_key = -1;
+        g_vj.view.pendingInput = cleared;
+
+        if (g_vj.delegate.closed) {
+            cur.quit = 1;
+        }
+
+        CGFloat scale = g_vj.window.backingScaleFactor > 0.0 ? g_vj.window.backingScaleFactor : 2.0;
+        NSRect bounds = g_vj.view.bounds;
+        uint32_t pw = (uint32_t)(bounds.size.width * scale);
+        uint32_t ph = (uint32_t)(bounds.size.height * scale);
+        if (pw < 64) pw = 64;
+        if (ph < 64) ph = 64;
+        if ((uint32_t)g_vj.layer.drawableSize.width != pw || (uint32_t)g_vj.layer.drawableSize.height != ph) {
+            g_vj.layer.contentsScale = scale;
+            g_vj.layer.drawableSize = CGSizeMake((CGFloat)pw, (CGFloat)ph);
+        }
+
+        double now = CACurrentMediaTime();
+        double dt = now - g_vj.lastTime;
+        g_vj.lastTime = now;
+        if (dt < 0.001) dt = 0.001;
+        if (dt > 0.1) dt = 0.1;
+        float instFps = (float)(1.0 / dt);
+        g_vj.smoothFps = g_vj.smoothFps * 0.92f + instFps * 0.08f;
+
+        cur.width = pw;
+        cur.height = ph;
+        cur.dt_sec = (float)dt;
+        cur.fps = g_vj.smoothFps;
+        cur.pointer_x = g_vj.view.pointerX;
+        cur.pointer_y = g_vj.view.pointerY;
+        if (g_vj.view.pointerInside) cur.flags |= 1u;
+
+        // Handle [R] Record MP4 + System Audio toggle right on the native side
+        if ((cur.flags & 2u) != 0u) {
+            if (vj_rec_is_active()) {
+                char saved[512] = {0};
+                vj_rec_stop(saved, sizeof(saved));
+                const char *base = strrchr(saved, '/');
+                snprintf(g_vj.savedClipName, sizeof(g_vj.savedClipName), "%s", base ? (base + 1) : saved);
+                g_vj.savedToastUntil = CACurrentMediaTime() + 4.5;
+            } else {
+                char outPath[512] = {0};
+                vj_rec_start((__bridge void *)g_vj.device, pw, ph, outPath, sizeof(outPath));
+            }
+        }
+        *out = cur;
+        return cur.quit ? 0 : 1;
+    }
+}
+
+int32_t vj_render_frame(const VjFrame *frame) {
+    if (!frame || !g_vj.ready) return -1;
+    @autoreleasepool {
+        id<CAMetalDrawable> drawable = [g_vj.layer nextDrawable];
+        if (!drawable) {
+            return 0;
+        }
+        uint32_t w = (uint32_t)drawable.texture.width;
+        uint32_t h = (uint32_t)drawable.texture.height;
+        ensure_hdr_textures(w, h);
+
+        VjFrame u = *frame;
+        u.width = (float)w;
+        u.height = (float)h;
+        update_hud_text(&u);
+
+        uint32_t prevIdx = g_vj.hdrIdx;
+        uint32_t currIdx = 1u - prevIdx;
+        g_vj.hdrIdx = currIdx;
+
+        id<MTLCommandBuffer> cb = [g_vj.queue commandBuffer];
+
+        // PASS 1: 16,384 GPU compute particles
+        {
+            id<MTLComputeCommandEncoder> comp = [cb computeCommandEncoder];
+            [comp setComputePipelineState:g_vj.particleCompute];
+            [comp setBuffer:g_vj.particleBuf offset:0 atIndex:0];
+            [comp setBytes:&u length:sizeof(VjFrame) atIndex:1];
+            MTLSize grid = MTLSizeMake(VJ_PARTICLE_COUNT, 1, 1);
+            NSUInteger tgSize = g_vj.particleCompute.maxTotalThreadsPerThreadgroup;
+            if (tgSize > 256) tgSize = 256;
+            [comp dispatchThreads:grid threadsPerThreadgroup:MTLSizeMake(tgSize, 1, 1)];
+            [comp endEncoding];
+        }
+
+        // PASS 2 + 3: 4K Raymarch + Temporal Feedback + Additive 16,384 Particles
+        {
+            MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp.colorAttachments[0].texture = g_vj.hdrTex[currIdx];
+            rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+            id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+            [enc setRenderPipelineState:g_vj.raymarchPipe];
+            [enc setFragmentBytes:&u length:sizeof(VjFrame) atIndex:0];
+            [enc setFragmentTexture:g_vj.hdrTex[prevIdx] atIndex:0];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+
+            [enc setRenderPipelineState:g_vj.particlePipe];
+            [enc setVertexBuffer:g_vj.particleBuf offset:0 atIndex:0];
+            [enc setVertexBytes:&u length:sizeof(VjFrame) atIndex:1];
+            [enc drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:VJ_PARTICLE_COUNT];
+            [enc endEncoding];
+        }
+
+        // PASS 4: 4K Composite + Bloom + Chromatic Aberration + Spectrum/Pulse HUD to swapchain
+        {
+            MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp.colorAttachments[0].texture = drawable.texture;
+            rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+            id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+            [enc setRenderPipelineState:g_vj.compositePipe];
+            [enc setFragmentBytes:&u length:sizeof(VjFrame) atIndex:0];
+            [enc setFragmentTexture:g_vj.hdrTex[currIdx] atIndex:0];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            [enc endEncoding];
+        }
+
+        // If recording is active, render clean HUD-free composite into recordTex & blit zero-copy to AVAssetWriter!
+        if (vj_rec_is_active() && g_vj.recordTex) {
+            VjFrame cleanU = u;
+            cleanU.hud_visible = 0u;
+            MTLRenderPassDescriptor *rrp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rrp.colorAttachments[0].texture = g_vj.recordTex;
+            rrp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+            rrp.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+            id<MTLRenderCommandEncoder> renc = [cb renderCommandEncoderWithDescriptor:rrp];
+            [renc setRenderPipelineState:g_vj.compositePipe];
+            [renc setFragmentBytes:&cleanU length:sizeof(VjFrame) atIndex:0];
+            [renc setFragmentTexture:g_vj.hdrTex[currIdx] atIndex:0];
+            [renc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            [renc endEncoding];
+
+            vj_rec_submit_texture((__bridge void *)cb, (__bridge void *)g_vj.recordTex);
+        }
+
+        [cb presentDrawable:drawable];
+        [cb commit];
+        return 0;
+    }
+}
+
+void vj_close_window(void) {
+    @autoreleasepool {
+        if (vj_rec_is_active()) {
+            vj_rec_stop(NULL, 0);
+        }
+        g_vj.ready = NO;
+        g_vj.hudBar = nil;
+        g_vj.audioLabel = nil;
+        g_vj.sceneLabel = nil;
+        g_vj.perfLabel = nil;
+        g_vj.hintLabel = nil;
+        g_vj.autoBtn = nil;
+        for (int i = 0; i < 8; i++) g_vj.sceneBtns[i] = nil;
+        g_vj.paletteBtn = nil;
+        g_vj.colorsBtn = nil;
+        g_vj.kaleidoBtn = nil;
+        g_vj.fxBtn = nil;
+        g_vj.audioBtn = nil;
+        g_vj.blackoutBtn = nil;
+        g_vj.recButton = nil;
+        if (g_vj.window) {
+            [g_vj.window close];
+            g_vj.window = nil;
+        }
+        g_vj.view = nil;
+        g_vj.delegate = nil;
+        g_vj.hdrTex[0] = nil;
+        g_vj.hdrTex[1] = nil;
+        g_vj.recordTex = nil;
+        g_vj.particleBuf = nil;
+        g_vj.queue = nil;
+        g_vj.device = nil;
+    }
+}

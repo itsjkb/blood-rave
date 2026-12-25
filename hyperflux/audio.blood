@@ -1,0 +1,291 @@
+/// Sound reactivity engine: blends live macOS CoreAudio System Audio Tap (or Mic fallback)
+/// with a 128 BPM Club Groove Auto-Beat fallback, computing spectral-flux kicks, snares,
+/// envelopes, buildups, and phrase timing with strictly zero heap allocations.
+namespace hyperflux
+
+priv const TAU: f32 = 6.2831855
+
+@derive(Copy, Eq)
+pub enum AudioMode {
+    /// Automatically uses System Audio / Mic when sound is playing, else Club Auto-Beat synth.
+    Auto
+    /// Forces Live Audio input only (shows "PLAY AUDIO" meter when silent).
+    LiveOnly
+    /// Forces internal 128 BPM Club Groove Auto-Beat synth.
+    ClubSynth
+}
+
+@repr(C)
+@derive(Copy)
+pub struct VjAudioFrame {
+    pub bands: [f32; 8] = [0.0; 8]
+    pub rms: f32 = 0.0
+    pub peak: f32 = 0.0
+    pub live_active: u32 = 0u32
+    /// 0 = none, 1 = macOS CoreAudio System Audio Tap, 2 = Mic / default input
+    pub backend_kind: u32 = 0u32
+}
+
+@derive(Copy)
+pub struct AudioMetrics {
+    pub bass: f32 = 0.0
+    pub mid: f32 = 0.0
+    pub high: f32 = 0.0
+    pub energy: f32 = 0.0
+    pub kick: f32 = 0.0
+    pub snare: f32 = 0.0
+    pub buildup: f32 = 0.0
+    pub beat_phase: f32 = 0.0
+    pub beat_trigger: bool = false
+    pub drop_trigger: bool = false
+    /// 0 = SYS AUDIO LIVE, 1 = MIC LIVE, 2 = CLUB SYNTH, 3 = LIVE ONLY WAITING
+    pub audio_source: u32 = 2u32
+    pub audio_mode_id: u32 = 0u32
+    pub input_level: f32 = 0.0
+    pub bpm_x10: u32 = 1280u32
+}
+
+pub struct AudioAnalyzer {
+    pub mode: AudioMode = .Auto
+    pub bands: [f32; 8] = [0.0; 8]
+    priv bass_env: f32 = 0.0
+    priv mid_env: f32 = 0.0
+    priv high_env: f32 = 0.0
+    priv energy_env: f32 = 0.0
+    priv bass_avg: f32 = 0.25
+    priv mid_avg: f32 = 0.20
+    priv high_avg: f32 = 0.16
+    priv kick_env: f32 = 0.0
+    priv snare_env: f32 = 0.0
+    priv hat_env: f32 = 0.0
+    priv kick_cooldown: f32 = 0.0
+    priv snare_cooldown: f32 = 0.0
+    priv silence_sec: f32 = 3.0
+    priv live_blend: f32 = 0.0
+    priv synth_time: f32 = 0.0
+    priv last_beat_idx: u64 = 0u64
+    priv bpm: f32 = 128.0
+    priv last_kick_time: f32 = 0.0
+    priv elapsed: f32 = 0.0
+    priv level_env: f32 = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * clamp_f32(t, 0.0, 1.0)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn AudioAnalyzer.new() -> AudioAnalyzer {
+    AudioAnalyzer {}
+}
+
+@budget(max_heap_allocs: 0)
+pub fn AudioAnalyzer.cycle_mode(mut a: AudioAnalyzer) {
+    a.mode = match a.mode {
+        .Auto => .LiveOnly
+        .LiveOnly => .ClubSynth
+        .ClubSynth => .Auto
+    }
+}
+
+/// Generates a rich, club-authentic 128 BPM 8-band spectrum with kicks, offbeat bass,
+/// snares on 2 & 4, 16th-note hi-hats, 8-bar risers, and 16-bar drops.
+@budget(max_heap_allocs: 0)
+priv fn synth_club_bands(t: f32, bpm: f32, mut out: [f32; 8]) -> (f32, f32, bool, bool) {
+    let beats_per_sec = bpm / 60.0
+    let total_beats = t * beats_per_sec
+    let beat_idx = std.f32.floor(total_beats).to_u64()
+    let phase = total_beats - std.f32.floor(total_beats)
+
+    let bar_beat = beat_idx % 64u64
+    let is_riser = bar_beat >= 48u64
+    let buildup = if is_riser {
+        ((bar_beat - 48u64).to_f32() + phase) / 16.0
+    } else {
+        0.0
+    }
+
+    let kick_rate: f32 = if bar_beat >= 60u64 { 4.0 } else if bar_beat >= 56u64 { 2.0 } else { 1.0 }
+    let kp = (phase * kick_rate) - std.f32.floor(phase * kick_rate)
+    let kick_pulse = std.f32.exp(-kp * 8.5) * (if bar_beat == 63u64 && phase > 0.5 { 0.15 } else { 1.0 })
+
+    let off_phase = phase + 0.5 - std.f32.floor(phase + 0.5)
+    let bass_groove = std.f32.exp(-off_phase * 5.0) * (0.65 + 0.35 * std.f32.sin(total_beats * 0.5))
+
+    let is_snare_beat = (beat_idx % 2u64) == 1u64
+    let snare_pulse = if is_snare_beat || is_riser {
+        std.f32.exp(-kp * 10.0) * (if is_riser { 0.5 + buildup * 0.7 } else { 0.85 })
+    } else {
+        0.0
+    }
+
+    let sixteenth = (phase * 4.0) - std.f32.floor(phase * 4.0)
+    let hat = std.f32.exp(-sixteenth * 14.0) * (0.45 + 0.45 * std.f32.sin(total_beats * 1.5))
+    let arp = 0.35 + 0.45 * (0.5 + 0.5 * std.f32.sin(total_beats * TAU * 0.25 + 0.7))
+
+    out[0] = clamp_f32(kick_pulse * 1.15, 0.0, 1.4)
+    out[1] = clamp_f32(kick_pulse * 0.85 + bass_groove * 0.65, 0.0, 1.4)
+    out[2] = clamp_f32(bass_groove * 0.55 + arp * 0.40, 0.0, 1.4)
+    out[3] = clamp_f32(snare_pulse * 0.75 + arp * 0.55, 0.0, 1.4)
+    out[4] = clamp_f32(snare_pulse * 0.65 + arp * 0.45 + buildup * 0.55, 0.0, 1.4)
+    out[5] = clamp_f32(hat * 0.70 + buildup * 0.65, 0.0, 1.4)
+    out[6] = clamp_f32(hat * 0.85 + buildup * 0.50, 0.0, 1.4)
+    out[7] = clamp_f32(hat * 0.65 + buildup * 0.70, 0.0, 1.4)
+
+    let drop_now = (bar_beat == 0u64) && (phase < 0.08)
+    (phase, buildup, drop_now, is_riser)
+}
+
+@budget(max_heap_allocs: 0)
+pub fn AudioAnalyzer.step(mut a: AudioAnalyzer, live: VjAudioFrame, dt_raw: f32) -> AudioMetrics {
+    let dt = clamp_f32(dt_raw, 0.001, 0.05)
+    a.elapsed += dt
+    a.synth_time += dt
+    if a.kick_cooldown > 0.0 {
+        a.kick_cooldown = clamp_f32(a.kick_cooldown - dt, 0.0, 1.0)
+    }
+    if a.snare_cooldown > 0.0 {
+        a.snare_cooldown = clamp_f32(a.snare_cooldown - dt, 0.0, 1.0)
+    }
+
+    // Detect real signal from System Audio Tap or Mic (low threshold so quiet intros still catch!)
+    let live_energy = (live.bands[0] + live.bands[1] + live.bands[2] + live.bands[3] + live.bands[4]) * 0.20
+    let has_live_signal = live.live_active != 0u32 && (live.rms > 0.0008 || live_energy > 0.015)
+    if has_live_signal {
+        a.silence_sec = 0.0
+    } else {
+        a.silence_sec = clamp_f32(a.silence_sec + dt, 0.0, 10.0)
+    }
+
+    // Hold live mode through 6.5s of sparse breakdowns so quiet parts drop to true black
+    let target_live: f32 = match a.mode {
+        .LiveOnly => 1.0
+        .ClubSynth => 0.0
+        .Auto => if a.silence_sec < 6.5 { 1.0 } else { 0.0 }
+    }
+    let blend_rate = if target_live > a.live_blend { dt * 10.0 } else { dt * 1.6 }
+    a.live_blend = lerp_f32(a.live_blend, target_live, blend_rate)
+
+    let synth_bands: [f32; 8] = [0.0; 8]
+    let (synth_phase, synth_buildup, synth_drop, _riser) = synth_club_bands(a.synth_time, a.bpm, mut synth_bands)
+
+    let attack = clamp_f32(dt * 26.0, 0.0, 1.0)
+    let release = clamp_f32(dt * 7.5, 0.0, 1.0)
+    for i in 0..8u64 {
+        let raw = lerp_f32(synth_bands[i], live.bands[i], a.live_blend)
+        let rate = if raw > a.bands[i] { attack } else { release }
+        a.bands[i] = lerp_f32(a.bands[i], raw, rate)
+    }
+
+    let raw_bass = a.bands[0] * 0.65 + a.bands[1] * 0.45
+    let raw_mid = (a.bands[2] + a.bands[3] + a.bands[4]) / 3.0
+    let raw_snare = a.bands[3] * 0.45 + a.bands[4] * 0.40 + a.bands[5] * 0.25
+    let raw_high = a.bands[5] * 0.30 + a.bands[6] * 0.40 + a.bands[7] * 0.40
+    let raw_energy = raw_bass * 0.50 + raw_mid * 0.28 + raw_high * 0.22
+
+    // Snappy attack + tight club release across kick, snare, and hi-hats
+    a.bass_env = lerp_f32(a.bass_env, raw_bass, if raw_bass > a.bass_env { dt * 48.0 } else { dt * 11.5 })
+    a.mid_env = lerp_f32(a.mid_env, raw_mid, if raw_mid > a.mid_env { dt * 26.0 } else { dt * 7.5 })
+    a.high_env = lerp_f32(a.high_env, raw_high, if raw_high > a.high_env { dt * 55.0 } else { dt * 14.0 })
+    a.energy_env = lerp_f32(a.energy_env, raw_energy, if raw_energy > a.energy_env { dt * 20.0 } else { dt * 7.0 })
+
+    // Smooth input meter level for the HUD
+    let meter_raw = if a.live_blend > 0.5 {
+        clamp_f32(live_energy * 1.35 + live.peak * 0.65, 0.0, 1.0)
+    } else {
+        clamp_f32(raw_energy * 1.15, 0.0, 1.0)
+    }
+    a.level_env = lerp_f32(a.level_env, meter_raw, if meter_raw > a.level_env { dt * 24.0 } else { dt * 6.0 })
+
+    // Tight adaptive baselines for kick, snare/clap, and hi-hat/percussion flux
+    a.bass_avg = lerp_f32(a.bass_avg, raw_bass, dt * 3.2)
+    a.mid_avg = lerp_f32(a.mid_avg, raw_snare, dt * 3.6)
+    a.high_avg = lerp_f32(a.high_avg, raw_high, dt * 4.2)
+
+    let bass_flux = raw_bass - a.bass_avg * 1.08
+    let snare_flux = raw_snare - a.mid_avg * 1.10
+    let hat_flux = raw_high - a.high_avg * 1.10
+
+    let beat_trigger = false
+    if bass_flux > 0.075 && raw_bass > 0.16 && a.kick_cooldown <= 0.0 {
+        let strength = clamp_f32(0.55 + bass_flux * 2.2, 0.55, 1.0)
+        if strength > a.kick_env { a.kick_env = strength }
+        a.kick_cooldown = 0.15
+        beat_trigger = true
+
+        if a.live_blend > 0.5 && a.last_kick_time > 0.0 {
+            let delta = a.elapsed - a.last_kick_time
+            if delta >= 0.34 && delta <= 0.72 {
+                let est = 60.0 / delta
+                a.bpm = lerp_f32(a.bpm, est, 0.12)
+            }
+        }
+        a.last_kick_time = a.elapsed
+    } else {
+        a.kick_env = clamp_f32(a.kick_env - dt * 7.2, 0.0, 1.0)
+    }
+
+    // Snare / clap / rimshot transient (fast 0.11s cooldown catches rapid snare rolls!)
+    if snare_flux > 0.065 && raw_snare > 0.14 && a.snare_cooldown <= 0.0 {
+        let s_str = clamp_f32(0.50 + snare_flux * 2.4, 0.50, 1.0)
+        if s_str > a.snare_env { a.snare_env = s_str }
+        a.snare_cooldown = 0.11
+    } else {
+        a.snare_env = clamp_f32(a.snare_env - dt * 9.0, 0.0, 1.0)
+    }
+
+    // Hi-hat / cymbal / shaker transient (ultra-crisp 75ms sparkle)
+    if hat_flux > 0.05 && raw_high > 0.10 {
+        let h_str = clamp_f32(0.45 + hat_flux * 2.8, 0.45, 1.0)
+        if h_str > a.hat_env { a.hat_env = h_str }
+    } else {
+        a.hat_env = clamp_f32(a.hat_env - dt * 13.5, 0.0, 1.0)
+    }
+
+    let using_synth = a.live_blend < 0.5
+    let beat_idx = std.f32.floor(a.synth_time * (a.bpm / 60.0)).to_u64()
+    let synth_beat_edge = using_synth && (beat_idx != a.last_beat_idx)
+    a.last_beat_idx = beat_idx
+
+    let final_beat = beat_trigger || synth_beat_edge
+    let drop_now = (using_synth && synth_drop) || (!using_synth && beat_trigger && raw_bass > 0.85 && raw_energy > 0.65)
+
+    // Classify exact HUD source status
+    let audio_mode_id: u32 = match a.mode {
+        .Auto => 0u32
+        .LiveOnly => 1u32
+        .ClubSynth => 2u32
+    }
+    let audio_source: u32 = if using_synth {
+        2u32 // Club Synth
+    } else if !has_live_signal && a.silence_sec >= 6.5 {
+        3u32 // Live Only waiting for sound
+    } else if live.backend_kind == 1u32 {
+        0u32 // macOS System Audio Tap LIVE!
+    } else {
+        1u32 // Mic LIVE!
+    }
+
+    AudioMetrics {
+        bass: clamp_f32(a.bass_env, 0.0, 1.5)
+        mid: clamp_f32(a.mid_env, 0.0, 1.5)
+        high: clamp_f32(a.high_env * 0.55 + a.hat_env * 0.85, 0.0, 1.5)
+        energy: clamp_f32(a.energy_env, 0.0, 1.5)
+        kick: clamp_f32(a.kick_env, 0.0, 1.0)
+        snare: clamp_f32(a.snare_env, 0.0, 1.0)
+        buildup: if using_synth { synth_buildup } else { clamp_f32(a.high_env - a.bass_env, 0.0, 1.0) }
+        beat_phase: synth_phase
+        beat_trigger: final_beat
+        drop_trigger: drop_now
+        audio_source
+        audio_mode_id
+        input_level: clamp_f32(a.level_env, 0.0, 1.0)
+        bpm_x10: (a.bpm * 10.0).to_u32()
+    }
+}

@@ -1,0 +1,750 @@
+#include <metal_stdlib>
+using namespace metal;
+
+struct VjFrame {
+    float time_sec;
+    float dt_sec;
+    float width;
+    float height;
+
+    uint scene_a;
+    uint scene_b;
+    float scene_morph;
+    float symmetry;
+
+    uint palette_a;
+    uint palette_b;
+    float palette_morph;
+    float beat_phase;
+
+    float bass;
+    float mid;
+    float high;
+    float energy;
+
+    float kick;
+    float snare;
+    float drop_flash;
+    float buildup;
+
+    float cam_z;
+    float cam_roll;
+    float cam_x;
+    float cam_y;
+
+    float feedback;
+    float chromatic;
+    float particle_force;
+    float blackout;
+
+    float bands[8];
+
+    uint hud_visible;
+    uint auto_vj;
+    uint audio_source;
+    uint bpm_x10;
+    float fps;
+    float input_level;
+    float intensity;
+    uint audio_mode;
+
+    float pulse_hist[32];
+    uint pulse_head;
+    uint recording;
+    float rec_sec;
+    uint fx_flags;
+};
+
+struct Particle {
+    float4 pos_life;
+    float4 vel_seed;
+};
+
+// --- 5 Distinct, Deeply Saturated Club Color Themes (Zero Rainbow Soup) ---
+static inline float3 tri_grad(float t, float3 c0, float3 c1, float3 c2) {
+    float w = 0.5 + 0.5 * sin(t * 6.2831853);
+    return (w < 0.5) ? mix(c0, c1, w * 2.0) : mix(c1, c2, (w - 0.5) * 2.0);
+}
+
+static inline float3 palette_single(float t, uint idx) {
+    if (idx == 1u) {
+        // 1: Cyber Acid — Deep Teal -> Electric Cyan -> Acid Lime
+        return tri_grad(t, float3(0.02, 0.38, 0.45), float3(0.05, 0.92, 0.98), float3(0.42, 1.00, 0.18));
+    } else if (idx == 2u) {
+        // 2: Ultraviolet — Indigo -> Royal Violet -> Hot Magenta
+        return tri_grad(t, float3(0.14, 0.04, 0.48), float3(0.55, 0.12, 0.98), float3(1.00, 0.18, 0.68));
+    } else if (idx == 3u) {
+        // 3: Solar Melt — Burnt Amber -> Molten Gold -> Bright Lemon-White
+        return tri_grad(t, float3(0.62, 0.16, 0.02), float3(1.00, 0.58, 0.06), float3(1.00, 0.92, 0.32));
+    } else if (idx == 4u) {
+        // 4: Deep Abyss — Midnight Navy -> Electric Cobalt -> Bioluminescent Ice
+        return tri_grad(t, float3(0.02, 0.08, 0.38), float3(0.06, 0.42, 1.00), float3(0.28, 0.92, 0.96));
+    } else if (idx == 5u) {
+        // 5: Biolume (Organic) — Deep Sea Emerald -> Glowing Aqua -> Soft Pearl
+        return tri_grad(t, float3(0.01, 0.24, 0.28), float3(0.06, 0.85, 0.72), float3(0.68, 1.00, 0.94));
+    } else if (idx == 6u) {
+        // 6: Mycelia (Organic) — Forest Moss -> Vivid Botanical Green -> Golden Spore
+        return tri_grad(t, float3(0.04, 0.26, 0.10), float3(0.18, 0.86, 0.34), float3(0.98, 0.86, 0.22));
+    } else if (idx == 7u) {
+        // 7: Sakura (Organic) — Velvet Plum -> Neon Rose -> Warm Coral Peach
+        return tri_grad(t, float3(0.32, 0.05, 0.24), float3(0.98, 0.24, 0.56), float3(1.00, 0.68, 0.52));
+    } else {
+        // 0: Blood Neon — Dark Crimson -> Blood Ruby -> Ember Red-Orange
+        return tri_grad(t, float3(0.45, 0.02, 0.08), float3(0.98, 0.08, 0.22), float3(1.00, 0.34, 0.08));
+    }
+}
+
+// Smooth hue rotation in RGB space (preserves saturation & luminance cleanly!)
+static inline float3 hue_shift(float3 col, float angle_rad) {
+    const float3 k = float3(0.57735, 0.57735, 0.57735);
+    float cos_a = cos(angle_rad);
+    return clamp(col * cos_a + cross(k, col) * sin(angle_rad) + k * dot(k, col) * (1.0 - cos_a), 0.0, 1.5);
+}
+
+// Vibrant saturated HSV-style spectral rainbow (never washes out to gray!)
+static inline float3 spectral_rainbow(float t) {
+    float3 p = abs(fract(t + float3(0.0, 0.6666667, 0.3333333)) * 6.0 - 3.0);
+    float3 rgb = clamp(p - 1.0, 0.0, 1.0);
+    // Smooth cubic saturation curve for vivid club neon hues
+    return rgb * rgb * (3.0 - 2.0 * rgb);
+}
+
+static inline float3 palette(float t, constant VjFrame &u) {
+    float3 c0 = palette_single(t, u.palette_a);
+    float3 c1 = palette_single(t, u.palette_b);
+    float3 themed = mix(c0, c1, clamp(u.palette_morph, 0.0, 1.0));
+
+    uint spread = (u.fx_flags >> 16u) & 0xFFu;
+    if (spread == 0u) {
+        // 1-TONE: tight monochrome focused around the core hue of the active palette
+        float3 core = mix(palette_single(0.25, u.palette_a), palette_single(0.25, u.palette_b), clamp(u.palette_morph, 0.0, 1.0));
+        float lum = 0.55 + 0.45 * (0.5 + 0.5 * sin(t * 6.2831853));
+        return core * lum;
+    } else if (spread == 1u) {
+        // 2-TONE: classic 2-3 stop palette theme
+        return themed;
+    } else if (spread == 2u) {
+        // 3-TONE TRIAD: sweeps across triadic (+/- 120 deg) harmonious colors!
+        float shift = sin(t * 6.2831853) * 2.0943951; // +/- 2*pi/3
+        return hue_shift(themed, shift);
+    } else {
+        // RAINBOW: full-spectrum iridescent prismatic rainbow shifted by palette & time!
+        float phase = t * 1.15 + float(u.palette_a) * 0.14 + u.time_sec * 0.08;
+        float3 rb = spectral_rainbow(phase);
+        return mix(rb, themed, 0.15);
+    }
+}
+
+static inline float2x2 rot2(float a) {
+    float c = cos(a);
+    float s = sin(a);
+    return float2x2(c, -s, s, c);
+}
+
+static inline float sample_pulse_ring(float age_slices, constant VjFrame &u) {
+    float a = clamp(age_slices, 0.0, 30.99);
+    uint i0 = uint(floor(a));
+    uint i1 = min(i0 + 1u, 31u);
+    float f = fract(a);
+    uint idx0 = (u.pulse_head + 32u - i0) & 31u;
+    uint idx1 = (u.pulse_head + 32u - i1) & 31u;
+    return mix(u.pulse_hist[idx0], u.pulse_hist[idx1], f);
+}
+
+static inline float3 hash31(float p) {
+    float3 p3 = fract(float3(p) * float3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.xxy + p3.yzz) * p3.zyx);
+}
+
+// =========================================================================
+// PASS 1: 16,384 GPU SOUND-REACTIVE 3D PARTICLES (COMPUTE SHADER)
+// =========================================================================
+kernel void update_particles(
+    device Particle *particles [[buffer(0)]],
+    constant VjFrame &u [[buffer(1)]],
+    uint gid [[thread_position_in_grid]]
+) {
+    if (gid >= 16384u) return;
+
+    Particle pt = particles[gid];
+    float3 p = pt.pos_life.xyz;
+    float life = pt.pos_life.w;
+    float3 v = pt.vel_seed.xyz;
+    float seed = pt.vel_seed.w;
+
+    float dt = clamp(u.dt_sec, 0.001, 0.05);
+    float inten = clamp(u.intensity, 0.4, 2.2);
+    float speed = (0.85 + u.energy * 1.6 + u.buildup * 1.4) * inten;
+
+    float r = length(p.xy) + 0.001;
+    float swirl = (1.3 + u.bass * 2.4 + u.particle_force * 1.5) / (0.45 + r * 0.45);
+    float3 tangent = float3(-p.y / r, p.x / r, 0.0) * swirl;
+
+    float3 q = p * 0.65 + float3(0.0, 0.0, u.time_sec * 0.8);
+    float3 curl = float3(
+        sin(q.y * 1.7 + q.z) - cos(q.z * 1.3 - u.time_sec),
+        cos(q.z * 1.5 + q.x) - sin(q.x * 1.9 + u.time_sec),
+        sin(q.x * 1.4 - q.y)
+    ) * (0.65 + u.mid * 1.4 + u.high * 1.2);
+
+    // Kick, Snare & Hi-Hat percussion shockwave impulses
+    float shock = (u.kick * 2.2 + u.snare * 1.8 + u.drop_flash * 6.5) * inten;
+    float3 radial = normalize(p + float3(0.0001)) * shock;
+    // Snare hits add a crisp tangential snap; hi-hats inject electric micro-jitter
+    tangent += float3(-p.y / r, p.x / r, 0.0) * (u.snare * 2.8);
+    curl += float3(sin(seed * 97.0 + u.time_sec * 18.0), cos(seed * 73.0 - u.time_sec * 16.0), 0.0) * (u.high * 1.4);
+
+    float target_r = 1.4 + 1.5 * fract(seed * 7.31) + u.bass * 0.7;
+    float3 attract = float3(-p.x, -p.y, 0.0) * ((r - target_r) * 0.85);
+    float z_flow = -(2.4 + u.energy * 3.8 + u.kick * 3.0);
+
+    v = mix(v, tangent + curl + attract + float3(0.0, 0.0, z_flow), clamp(dt * 4.5, 0.0, 1.0));
+    v += radial * dt * 5.0;
+    p += v * dt * speed;
+
+    life -= dt * (0.20 + 0.25 * fract(seed * 13.7));
+
+    if (life <= 0.0 || p.z < 0.25 || p.z > 18.0 || length(p.xy) > 9.5) {
+        float3 h = hash31(seed * 91.7 + u.time_sec * 3.17 + float(gid) * 0.0013);
+        float ang = h.x * 6.2831853;
+        float rad = 0.35 + pow(h.y, 0.6) * 3.8;
+        p = float3(cos(ang) * rad, sin(ang) * rad, 8.0 + h.z * 9.5);
+        v = float3(-sin(ang) * 0.6, cos(ang) * 0.6, -2.5);
+        life = 0.65 + 0.35 * h.x;
+    }
+
+    particles[gid].pos_life = float4(p, life);
+    particles[gid].vel_seed = float4(v, seed);
+}
+
+struct FullscreenOut {
+    float4 position [[position]];
+    float2 uv;
+};
+
+vertex FullscreenOut fullscreen_vs(uint vid [[vertex_id]]) {
+    float2 pos[3] = {
+        float2(-1.0, -1.0),
+        float2( 3.0, -1.0),
+        float2(-1.0,  3.0)
+    };
+    FullscreenOut out;
+    out.position = float4(pos[vid], 0.0, 1.0);
+    out.uv = pos[vid] * 0.5 + 0.5;
+    out.uv.y = 1.0 - out.uv.y;
+    return out;
+}
+
+// =========================================================================
+// PASS 2: 4K 3D RAYMARCHING + TEMPORAL FEEDBACK TRAILS
+// =========================================================================
+static inline float2 kfold(float2 p, float n) {
+    float a = atan2(p.y, p.x);
+    float r = length(p);
+    float sector = 6.2831853 / max(n, 2.0);
+    a = fmod(a + 6.2831853, sector);
+    a = abs(a - sector * 0.5);
+    return float2(cos(a), sin(a)) * r;
+}
+
+static inline float sdf_tunnel(float3 p, constant VjFrame &u) {
+    float twist = p.z * (0.14 + u.mid * 0.08) + u.time_sec * 0.25;
+    p.xy = rot2(twist) * p.xy;
+    p.xy = kfold(p.xy, u.symmetry);
+
+    float3 q = p;
+    q.z = fmod(q.z + 1000.0, 2.2) - 1.1;
+
+    float wall = 2.65 + 0.35 * sin(p.z * 0.8 + u.time_sec * 2.0) + u.bass * 0.45 - length(p.xy);
+    float3 b = abs(q - float3(1.55 + u.kick * 0.22, 0.0, 0.0)) - float3(0.18 + u.bass * 0.12, 0.14, 0.72);
+    float strut = length(max(b, 0.0)) + min(max(b.x, max(b.y, b.z)), 0.0);
+    float ring = abs(length(float2(length(p.xy) - (1.85 + u.kick * 0.25), q.z)) - 0.10);
+
+    return min(min(abs(wall) + 0.04, strut), ring);
+}
+
+static inline float sdf_fractal(float3 p, constant VjFrame &u) {
+    float3 q = p;
+    q.z = fmod(q.z + 1000.0, 6.0) - 3.0;
+    q.xy = rot2(u.time_sec * 0.35 + u.bass * 0.4) * q.xy;
+    q.yz = rot2(u.time_sec * 0.27 - u.mid * 0.3) * q.yz;
+
+    float scale = 1.0;
+    float fold_offset = 1.05 + u.bass * 0.28 + u.kick * 0.20;
+    for (int i = 0; i < 4; i++) {
+        q = abs(q) - float3(fold_offset * 0.55);
+        q.xy = rot2(0.65 + u.mid * 0.25) * q.xy;
+        q.xz = rot2(0.45 + u.high * 0.20) * q.xz;
+        float r2 = dot(q, q);
+        float k = clamp(1.35 / max(r2, 0.18), 0.75, 2.2);
+        q *= k;
+        scale *= k;
+    }
+    float crystal = (length(q) - 0.65) / scale;
+
+    float3 g = p * 1.15 + float3(0.0, 0.0, u.time_sec * 0.5);
+    float gyroid = abs(dot(sin(g), cos(g.yzx))) / 1.15 - 0.03;
+
+    return min(crystal, max(gyroid, 1.4 - length(p.xy)));
+}
+
+static inline float sdf_lattice(float3 p, constant VjFrame &u) {
+    float3 q = p;
+    q.x += sin(q.z * 0.45 + u.time_sec * 1.2) * (0.7 + u.bass * 0.6);
+    q.y += cos(q.z * 0.38 - u.time_sec * 0.9) * (0.7 + u.mid * 0.6);
+
+    float3 cell = fmod(q + 1000.0, 2.8) - 1.4;
+    float bx = length(cell.yz) - (0.09 + u.bass * 0.07);
+    float by = length(cell.xz) - (0.09 + u.mid * 0.07);
+    float bz = length(cell.xy) - (0.09 + u.high * 0.07);
+    float beams = min(bx, min(by, bz));
+    float orb = length(cell) - (0.28 + u.kick * 0.24 + u.drop_flash * 0.25);
+
+    float corridor = 0.85 - length(p.xy);
+    return max(min(beams, orb), corridor);
+}
+
+static inline float sdf_vortex(float3 p, constant VjFrame &u) {
+    float3 q = p;
+    float r = length(q.xy);
+    float angle = atan2(q.y, q.x);
+
+    float swirl = angle + 2.2 / (r + 0.45) - u.time_sec * (1.2 + u.energy * 0.8) + q.z * 0.35;
+    float arms = sin(swirl * floor(max(u.symmetry, 3.0))) * (0.25 + u.bass * 0.25);
+
+    float3 tq = q;
+    tq.z = fmod(tq.z + 1000.0, 3.0) - 1.5;
+    float torus = length(float2(r - (1.7 + arms + u.kick * 0.3), tq.z)) - (0.14 + u.mid * 0.08);
+
+    float2 hp = rot2(q.z * 0.65 - u.time_sec * 1.4) * q.xy;
+    hp = kfold(hp, max(u.symmetry, 4.0));
+    float ribbon = length(hp - float2(1.25 + 0.35 * sin(q.z + u.time_sec), 0.0)) - (0.06 + u.high * 0.05);
+
+    return min(torus, ribbon);
+}
+
+static inline float smin(float a, float b, float k) {
+    float h = clamp(0.5 + 0.5 * (b - a) / max(k, 0.001), 0.0, 1.0);
+    return mix(b, a, h) - k * h * (1.0 - h);
+}
+
+// Scene 4 (Key 5): Bioluminescent Jellyfish & Undulating Tentacle Reef (Organic)
+static inline float sdf_jelly(float3 p, constant VjFrame &u) {
+    float3 q = p;
+    // Gentle oceanic drift
+    q.x += sin(q.z * 0.35 + u.time_sec * 0.7) * 0.45;
+    q.y += cos(q.z * 0.28 - u.time_sec * 0.55) * 0.35;
+
+    float3 cell = q;
+    cell.z = fmod(cell.z + 1000.0, 5.2) - 2.6;
+    cell.xy = rot2(sin(u.time_sec * 0.3 + q.z * 0.2) * 0.4) * cell.xy;
+
+    // Pulsing organic jellyfish bell (hollow rippled dome)
+    float pulse = 1.0 + 0.22 * sin(u.time_sec * 2.6 - q.z * 0.5) + u.kick * 0.26;
+    float r_xy = length(cell.xy);
+    float ang = atan2(cell.y, cell.x);
+    float frill = 0.09 * sin(ang * 8.0 + u.time_sec * 2.0) * smoothstep(0.3, 1.4, r_xy);
+    float bell_r = (1.35 + frill) * pulse;
+    float dome = abs(length(float3(cell.xy, (cell.z + 0.35) * 1.45)) - bell_r) - 0.045;
+    // Cut open bottom of the medusa bell cleanly
+    float bell = max(dome, -(cell.z + 0.65));
+
+    // Flowing sinuous tentacles trailing behind the bell
+    float2 tp = kfold(cell.xy, 7.0);
+    tp.x -= 0.75 + 0.22 * sin(cell.z * 2.2 - u.time_sec * 3.0 + u.mid * 1.5);
+    tp.y += 0.16 * cos(cell.z * 2.8 + u.time_sec * 2.4);
+    float tentacle = max(length(tp) - (0.045 + u.high * 0.03), -(cell.z - 0.25));
+
+    // Smooth-blended organic drifting plankton orbs
+    float3 orb_p = fmod(q + float3(0.0, sin(u.time_sec * 0.6) * 0.8, 0.0) + 1000.0, 2.6) - 1.3;
+    float plankton = length(orb_p) - (0.14 + u.bass * 0.10);
+
+    float d = smin(bell, tentacle, 0.25);
+    return min(d, max(plankton, 1.15 - length(p.xy)));
+}
+
+// Scene 5 (Key 6): Breathing Organic Coral & Cellular Metaball Cavern (Organic)
+static inline float sdf_coral(float3 p, constant VjFrame &u) {
+    float3 q = p;
+    // Multi-octave organic domain warp (feels like living tissue / reef)
+    float t = u.time_sec * 0.65;
+    q += 0.42 * sin(q.yzx * 0.85 + float3(t, -t * 0.8, t * 1.1));
+    q += 0.20 * cos(q.zxy * 1.9 - float3(t * 1.3, t, -t * 0.9)) * (0.8 + u.mid * 0.6);
+
+    // Living gyroid coral reef walls
+    float g1 = dot(sin(q * 1.05), cos(q.yzx * 1.05));
+    float g2 = dot(sin(q * 2.25 + t * 0.5), cos(q.zxy * 2.25)) * 0.35;
+    float coral = abs(g1 + g2) * 0.48 - (0.12 + u.bass * 0.14 + u.kick * 0.10);
+
+    // Smooth-blended floating metaball pods pulsing along the corridor
+    float3 m = p;
+    m.z = fmod(m.z + 1000.0, 4.0) - 2.0;
+    float3 a = float3(sin(t * 1.4) * 1.3, cos(t * 1.1) * 1.1, 0.0);
+    float3 b = float3(-cos(t * 1.2) * 1.3, sin(t * 1.5) * 1.1, 0.4);
+    float pod_a = length(m - a) - (0.38 + u.kick * 0.22);
+    float pod_b = length(m - b) - (0.34 + u.bass * 0.20);
+    float pods = smin(pod_a, pod_b, 0.55);
+
+    float corridor = 0.95 - length(p.xy);
+    return max(smin(coral, pods, 0.35), corridor);
+}
+
+// Scene 6 (Key 7): Flowing Cosmic Nebula & Silk Aurora Tendrils (Organic)
+static inline float sdf_nebula(float3 p, constant VjFrame &u) {
+    float3 q = p;
+    float t = u.time_sec * 0.55;
+    q.xy = rot2(q.z * 0.12 + sin(t * 0.6) * 0.45) * q.xy;
+
+    // Undulating silky aurora sheets warped smoothly through 3D space
+    float w1 = sin(q.x * 1.1 + q.z * 0.55 + t * 1.4) * (0.65 + u.bass * 0.45)
+             + cos(q.z * 0.9 - t * 1.1) * (0.35 + u.mid * 0.35);
+    float sheet1 = abs(q.y - w1 + 1.15) - (0.04 + u.high * 0.03);
+
+    float w2 = cos(q.y * 1.05 - q.z * 0.50 + t * 1.2) * (0.65 + u.mid * 0.45)
+             + sin(q.z * 0.8 + t * 0.9) * (0.35 + u.bass * 0.35);
+    float sheet2 = abs(q.x - w2 - 1.15) - (0.04 + u.high * 0.03);
+
+    // Secondary mirrored silk ribbon with soft organic pinch
+    float w3 = sin((q.x + q.y) * 0.85 + q.z * 0.45 - t * 1.6) * (0.85 + u.kick * 0.35);
+    float sheet3 = abs(q.y + w3 - 1.25) - 0.045;
+
+    float d = smin(sheet1, sheet2, 0.45);
+    d = smin(d, sheet3, 0.45);
+    return max(d, 0.72 - length(p.xy));
+}
+
+// Scene 7 (Key 8): Living Mycelium / Botanical Neural Canopy (Organic)
+static inline float sdf_mycelium(float3 p, constant VjFrame &u) {
+    float3 q = p;
+    float t = u.time_sec * 0.45;
+    // Swaying organic branch warp
+    q.x += sin(q.y * 0.7 + q.z * 0.35 + t) * 0.42;
+    q.y += cos(q.x * 0.7 - q.z * 0.30 + t * 0.9) * 0.42;
+
+    float3 cell = fmod(q + 1000.0, 3.2) - 1.6;
+    // Curved organic vine/axon filaments connecting nodes smoothly
+    float v1 = length(cell.xy - float2(0.35 * sin(cell.z * 1.8 + t), 0.35 * cos(cell.z * 1.8 - t))) - (0.055 + u.high * 0.035);
+    float v2 = length(cell.yz - float2(0.35 * cos(cell.x * 1.8 - t), 0.35 * sin(cell.x * 1.8 + t))) - (0.055 + u.mid * 0.035);
+    float v3 = length(cell.xz - float2(0.35 * sin(cell.y * 1.8 + t), 0.35 * cos(cell.y * 1.8 + t))) - (0.055 + u.bass * 0.040);
+    float vines = smin(v1, smin(v2, v3, 0.22), 0.22);
+
+    // Glowing synaptic spore bulbs where tendrils intersect
+    float spore = length(cell) - (0.24 + u.kick * 0.22 + u.drop_flash * 0.18);
+
+    float corridor = 0.88 - length(p.xy);
+    return max(smin(vines, spore, 0.28), corridor);
+}
+
+static inline float eval_scene(float3 p, uint idx, constant VjFrame &u) {
+    if (idx == 0u) return sdf_tunnel(p, u);
+    if (idx == 1u) return sdf_fractal(p, u);
+    if (idx == 2u) return sdf_lattice(p, u);
+    if (idx == 3u) return sdf_vortex(p, u);
+    if (idx == 4u) return sdf_jelly(p, u);
+    if (idx == 5u) return sdf_coral(p, u);
+    if (idx == 6u) return sdf_nebula(p, u);
+    return sdf_mycelium(p, u);
+}
+
+static inline float map_world(float3 p, constant VjFrame &u) {
+    float d0 = eval_scene(p, u.scene_a, u);
+    if (u.scene_morph <= 0.001 || u.scene_a == u.scene_b) return d0;
+    float d1 = eval_scene(p, u.scene_b, u);
+    return mix(d0, d1, u.scene_morph);
+}
+
+fragment float4 raymarch_fs(
+    FullscreenOut in [[stage_in]],
+    constant VjFrame &u [[buffer(0)]],
+    texture2d<float, access::sample> prev_hdr [[texture(0)]]
+) {
+    constexpr sampler lin(address::clamp_to_edge, filter::linear);
+
+    float2 res = max(float2(u.width, u.height), float2(1.0));
+    float2 uv = (in.uv - 0.5) * float2(res.x / res.y, 1.0);
+
+    // Optional live screen-space Kaleidoscope Mirror FX ([K] key: 4, 6, or 8 folds!)
+    uint k_folds = (u.fx_flags >> 8u) & 0xFFu;
+    if (k_folds >= 4u) {
+        uv = rot2(u.time_sec * 0.14) * uv;
+        uv = kfold(uv, float(k_folds));
+    }
+
+    uv = rot2(u.cam_roll) * uv;
+    float fov = 1.15 - u.kick * 0.14 - u.drop_flash * 0.18;
+
+    float3 ro = float3(u.cam_x, u.cam_y, u.cam_z);
+    float3 rd = normalize(float3(uv, fov));
+
+    float t = 0.0;
+    float3 accum = float3(0.0);
+    float inten = clamp(u.intensity, 0.4, 2.2);
+
+    // Frequency-split synesthesia:
+    //   - Vocals / Mids / Highs -> razor-thin crisp neon wireframe lines (no bloom!)
+    //   - Kick / Sub-Bass       -> big volumetric body glow, expansion & bass-gated bloom
+    //   - True Silence          -> pure pitch black
+    float sub_hit = u.bands[0] * 0.65 + u.bands[1] * 0.35;
+    float vocal_hi = u.mid * 0.65 + u.high * 0.55 + u.snare * 0.45;
+    float low_signal = max(sub_hit, max(u.bass * 0.90, max(u.kick, u.drop_flash)));
+    float any_signal = max(low_signal, vocal_hi * 0.85);
+
+    // Responsive gates: quiet kicks & vocals come through crisply; true silence drops to black
+    float master_gate = smoothstep(0.035, 0.16, any_signal);
+    float low_gate    = smoothstep(0.045, 0.24, low_signal);
+    float line_gate   = smoothstep(0.035, 0.18, max(vocal_hi, low_signal * 0.75));
+
+    float kick_big    = low_gate * pow(clamp(u.kick * 0.85 + sub_hit * 0.60 + u.drop_flash * 0.80, 0.0, 1.5), 1.45);
+    float snare_flash = pow(clamp(u.snare, 0.0, 1.0), 1.35);
+    float vocal_line  = line_gate * clamp(0.18 + u.mid * 0.75 + u.high * 0.65 + snare_flash * 0.55, 0.0, 1.35);
+
+    float vol_scale  = (0.65 + 0.35 * inten);
+    float line_scale = (0.72 + 0.28 * inten);
+
+    if (master_gate > 0.002) {
+        for (int i = 0; i < 48; i++) {
+            float3 p = ro + rd * t;
+            float d = map_world(p, u);
+
+            // Sample historical musical pulse by ray depth so beats visibly travel through 3D space
+            float wave_pulse = sample_pulse_ring(t * 1.25, u);
+            float wave_boost = 0.42 + pow(clamp(wave_pulse * 1.20, 0.0, 1.5), 1.35) * 1.35;
+
+            float color_t = t * 0.075 + atan2(p.y, p.x) * 0.08 + u.time_sec * 0.10 + u.bands[i & 7] * 0.16 + wave_pulse * 0.22;
+            float3 col = palette(color_t, u);
+            float3 hi_col = mix(palette(color_t + 0.38, u), float3(0.95, 0.97, 1.0), 0.18 + snare_flash * 0.30);
+
+            // 1. RAZOR-THIN WIREFRAME LINES (synced to vocals, mids, snares & highs — kept below bloom threshold!)
+            float thin_wire = 0.0024 / (0.014 + abs(d) * 58.0);
+            accum += hi_col * thin_wire * vocal_line * line_scale * (0.65 + 0.45 * wave_pulse) * exp(-t * 0.085);
+
+            // 2. BIG VOLUMETRIC BODY GLOW (synced to kick drum & low-end bass!)
+            float wide_glow = 0.0085 / (0.058 + abs(d) * 11.5);
+            accum += col * wide_glow * kick_big * wave_boost * vol_scale * exp(-t * 0.095);
+
+            if (d < 0.004) {
+                float rim = pow(clamp(1.0 - float(i) / 48.0, 0.0, 1.0), 2.4);
+                // Crisp specular wireframe rim on vocals/snares + warm body fill on kicks
+                accum += hi_col * rim * line_gate * (0.14 + vocal_line * 0.36 + snare_flash * 0.50);
+                accum += col * rim * kick_big * wave_boost * 0.35;
+                break;
+            }
+            t += clamp(d * 0.78, 0.03, 0.85);
+            if (t > 24.0) break;
+        }
+    }
+
+    float3 current_col = accum;
+
+    float2 fb_uv = in.uv - 0.5;
+    float zoom = 1.0 - (0.008 + u.kick * 0.026 + u.drop_flash * 0.032);
+    fb_uv = rot2(u.dt_sec * (0.12 + u.mid * 0.24 + u.snare * 0.42) * (u.scene_a == 3u ? -1.0 : 1.0)) * (fb_uv * zoom) + 0.5;
+    float3 prev_col = prev_hdr.sample(lin, fb_uv).rgb;
+
+    float hit_energy = clamp(u.kick * 0.55 + u.snare * 0.30 + master_gate * 0.25, 0.0, 1.0);
+    float fb_decay = mix(0.60, 0.80, hit_energy);
+    float fb_amt = clamp(u.feedback * 0.44, 0.12, 0.38) * mix(0.32, 1.0, master_gate);
+    float3 blended = mix(current_col, prev_col * fb_decay, fb_amt) + current_col * 0.24;
+
+    return float4(clamp(blended, 0.0, 2.4), 1.0);
+}
+
+// =========================================================================
+// PASS 3: ADDITIVE 3D PROJECTED 16,384 GPU PARTICLES
+// =========================================================================
+struct ParticleOut {
+    float4 position [[position]];
+    float point_size [[point_size]];
+    float3 color;
+    float alpha;
+};
+
+vertex ParticleOut particle_vs(
+    const device Particle *particles [[buffer(0)]],
+    constant VjFrame &u [[buffer(1)]],
+    uint vid [[vertex_id]]
+) {
+    Particle pt = particles[vid];
+    float3 p = pt.pos_life.xyz;
+    float life = pt.pos_life.w;
+    float seed = pt.vel_seed.w;
+
+    float2 xy = rot2(-u.cam_roll) * (p.xy - float2(u.cam_x * 0.5, u.cam_y * 0.5));
+    float z = max(p.z, 0.2);
+
+    float aspect = max(u.width, 1.0) / max(u.height, 1.0);
+    float fov = 1.15 - u.kick * 0.14 - u.drop_flash * 0.18;
+
+    float2 ndc;
+    ndc.x = (xy.x * fov) / (z * aspect);
+    ndc.y = -(xy.y * fov) / z;
+
+    float band = u.bands[vid & 7u];
+    float scale_factor = max(u.height, 720.0) / 1080.0;
+    float size = (5.0 + 18.0 * fract(seed * 5.7) + band * 14.0 + u.kick * 12.0) * (3.2 / (z + 0.6)) * scale_factor;
+
+    ParticleOut out;
+    out.position = float4(ndc, 0.0, 1.0);
+    // Partition particles into 3 musical roles:
+    //   - Sub/Kick big glowing bass orbs (bands 0..1)
+    //   - Vocal/Snare crisp mid-band points (bands 2..4)
+    //   - Hi-Hat/Air pinpoint electric sparks (bands 5..7)
+    uint role = vid & 7u;
+    float perc_drive = (role <= 1u)
+        ? max(u.kick, u.bass * 0.85)
+        : ((role <= 4u) ? max(u.snare, u.mid * 0.72) : max(u.high, band * 0.90));
+    float all_sig = max(u.bands[0] * 0.65 + u.bands[1] * 0.35, max(u.kick, max(u.mid * 0.75, max(u.high * 0.80, u.drop_flash))));
+    float p_gate = smoothstep(0.04, 0.20, max(perc_drive, all_sig * 0.60));
+    float p_pump = 0.18 + pow(clamp(perc_drive * 0.95 + u.drop_flash * 0.65, 0.0, 1.4), 1.35);
+    // High/vocal particles stay pinpoint crisp; bass/kick particles swell big & dramatic
+    float size_boost = (role <= 1u)
+        ? (0.75 + u.kick * 0.95 + u.bass * 0.55)
+        : ((role <= 4u) ? (0.42 + u.snare * 0.50) : (0.32 + u.high * 0.55));
+    out.point_size = clamp(size * size_boost * (0.48 + 0.55 * p_gate), 1.5, 38.0);
+    float3 base_col = palette(float(role) / 8.0 + seed * 0.65 + u.time_sec * 0.14 + band * 0.22, u);
+    float spark = (role >= 5u) ? clamp(u.high * 0.50, 0.0, 0.55) : ((role >= 2u) ? clamp(u.snare * 0.40, 0.0, 0.45) : 0.0);
+    out.color = mix(base_col, float3(1.0, 0.98, 0.95), spark) * p_pump * (0.50 + u.drop_flash * 0.55);
+    float fade = smoothstep(0.0, 0.2, life) * smoothstep(1.0, 0.7, life) * smoothstep(17.5, 11.0, z) * smoothstep(0.25, 0.8, z);
+    out.alpha = fade * p_gate * (0.10 + 0.32 * perc_drive + 0.14 * band);
+    return out;
+}
+
+fragment float4 particle_fs(
+    ParticleOut in [[stage_in]],
+    float2 pcoord [[point_coord]]
+) {
+    float2 d = pcoord * 2.0 - 1.0;
+    float r2 = dot(d, d);
+    if (r2 > 1.0) discard_fragment();
+    float core = exp(-r2 * 4.5);
+    float halo = exp(-r2 * 1.8) * 0.45;
+    return float4(in.color * (core + halo), in.alpha * (core + halo));
+}
+
+// =========================================================================
+// PASS 4: 4K COMPOSITE, BLOOM, CHROMATIC ABERRATION, ACES & SPECTRUM RIBBON
+// =========================================================================
+static inline float3 aces_tonemap(float3 x) {
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+static inline float sd_rounded_box(float2 p, float2 b, float r) {
+    float2 q = abs(p) - b + r;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+fragment float4 composite_fs(
+    FullscreenOut in [[stage_in]],
+    constant VjFrame &u [[buffer(0)]],
+    texture2d<float, access::sample> hdr [[texture(0)]]
+) {
+    constexpr sampler lin(address::clamp_to_edge, filter::linear);
+
+    float2 uv = in.uv;
+    uint fx_mode = u.fx_flags & 0xFFu;
+
+    // Live Post-FX Mode 1: Organic Liquid Underwater Ripple synced to bass & pulse
+    if (fx_mode == 1u) {
+        float amp = 0.005 + u.bass * 0.010 + u.kick * 0.008;
+        uv.x += sin(uv.y * 18.0 + u.time_sec * 3.2) * amp;
+        uv.y += cos(uv.x * 16.0 - u.time_sec * 2.7) * amp;
+    }
+
+    float2 from_center = uv - 0.5;
+    float dist = length(from_center);
+
+    // Live Post-FX Mode 2: Enhanced Tri-Axis Prism Split Refraction
+    float ca_mul = (fx_mode == 2u) ? 2.4 : 1.0;
+    float ca = (0.002 + u.chromatic * 0.014 + u.drop_flash * 0.018) * dist * ca_mul;
+    float2 dir = (dist > 0.0001) ? (from_center / dist) : float2(0.0);
+
+    float r = hdr.sample(lin, uv + dir * ca).r;
+    float g = hdr.sample(lin, uv + (fx_mode == 2u ? float2(-dir.y, dir.x) * ca * 0.5 : float2(0.0))).g;
+    float b = hdr.sample(lin, uv - dir * ca).b;
+    float3 col = float3(r, g, b);
+
+    // Bass-locked bloom: near zero on vocals/highs (keeping thin wireframe surgical),
+    // swelling richly when kick drum & sub-bass hit!
+    float low_bloom_drive = smoothstep(0.18, 0.85, max(u.kick, u.bass * 0.85 + u.drop_flash));
+    float2 texel = float2(1.0) / max(float2(u.width, u.height), float2(1.0));
+    float bloom_rad = 3.0 + low_bloom_drive * 5.5;
+    float3 bloom = float3(0.0);
+    if (low_bloom_drive > 0.01) {
+        for (int i = 0; i < 8; i++) {
+            float ang = float(i) * 0.78539816;
+            float2 off = float2(cos(ang), sin(ang)) * texel * bloom_rad;
+            float3 s = hdr.sample(lin, uv + off).rgb;
+            bloom += max(s - 1.15, 0.0);
+        }
+        col += (bloom / 8.0) * (low_bloom_drive * 0.26);
+    }
+    col += palette(u.time_sec * 0.4, u) * u.drop_flash * 0.12 * (1.0 - dist * 0.6);
+
+    // Deep club vignette into pitch black edges
+    float vig = 1.0 - dist * dist * 0.72;
+    col *= clamp(vig, 0.15, 1.0);
+
+    // Deep darkroom exposure + ACES tonemap with rich black contrast (no hazy 1/2.2 midtone lift!)
+    col = aces_tonemap(col * 0.85);
+    col = pow(col, float3(1.12));
+
+    // Live Post-FX Mode 3: Subtle Club Laser Scanline Crispness
+    if (fx_mode == 3u) {
+        float scan = 0.86 + 0.14 * sin(in.uv.y * u.height * 1.1 + u.time_sec * 12.0);
+        col *= scan;
+    }
+
+    col *= clamp(1.0 - u.blackout, 0.0, 1.0);
+
+    // Floating live 8-band GPU FFT spectrum + scrolling Energy Pulse Trace curve above HUD dock
+    if (u.hud_visible != 0u) {
+        float2 px = in.uv * float2(u.width, u.height);
+        float scale = max(u.height / 1080.0, 0.85);
+        float bottom_pad = 166.0 * scale;
+
+        // Left half: 8-band FFT spectrum
+        float eq_w = 180.0 * scale;
+        float eq_h = 46.0 * scale;
+        float2 eq_center = float2(u.width * 0.5 - 155.0 * scale, u.height - bottom_pad);
+        float2 local_eq = px - eq_center;
+        if (abs(local_eq.x) < eq_w * 0.55 && abs(local_eq.y) < eq_h) {
+            float bar_step = eq_w / 8.0;
+            for (int i = 0; i < 8; i++) {
+                float bx = -eq_w * 0.5 + (float(i) + 0.5) * bar_step;
+                float bh = clamp(u.bands[i], 0.08, 1.35) * 32.0 * scale;
+                float2 bc = float2(bx, 16.0 * scale - bh * 0.5);
+                float db = sd_rounded_box(local_eq - bc, float2(bar_step * 0.30, bh * 0.5), 2.5 * scale);
+                float bm = smoothstep(1.5, -1.5, db);
+                float3 bcol = palette(float(i) / 8.0 + u.time_sec * 0.12, u);
+                col = mix(col, bcol * 1.10, bm * 0.88);
+            }
+        }
+
+        // Right half: Live scrolling musical Energy Pulse Trace (past 1.0s left -> newest right)
+        float tr_w = 270.0 * scale;
+        float tr_h = 38.0 * scale;
+        float2 tr_center = float2(u.width * 0.5 + 100.0 * scale, u.height - bottom_pad);
+        float2 local_tr = px - tr_center;
+        if (abs(local_tr.x) <= tr_w * 0.5 && abs(local_tr.y) <= tr_h * 0.65) {
+            float nx = (local_tr.x + tr_w * 0.5) / tr_w; // 0 = oldest, 1 = now
+            float age = (1.0 - nx) * 30.0;
+            float val = clamp(sample_pulse_ring(age, u), 0.0, 1.3);
+            float curve_y = 16.0 * scale - val * 28.0 * scale;
+            float dist_line = abs(local_tr.y - curve_y);
+            float line_m = smoothstep(2.4 * scale, 0.6 * scale, dist_line);
+            float fill_m = (local_tr.y > curve_y && local_tr.y <= 16.0 * scale)
+                ? smoothstep(16.0 * scale, curve_y, local_tr.y) * 0.32
+                : 0.0;
+            float3 tcol = palette(nx * 0.5 + u.time_sec * 0.12, u);
+            col = mix(col, tcol * 1.2, clamp(line_m * 0.95 + fill_m, 0.0, 1.0));
+        }
+    }
+
+    return float4(col, 1.0);
+}

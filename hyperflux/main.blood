@@ -1,0 +1,102 @@
+/// HYPERFLUX — Full-screen 4K 3D Sound-Reactive Nightclub VJ Engine in Blood + Metal.
+namespace hyperflux
+
+pub extern service VjNative {
+    fn audio_start() -> i32 = "vj_audio_start"
+    fn audio_read(mut out: VjAudioFrame) -> i32 = "vj_audio_read"
+    fn audio_stop() = "vj_audio_stop"
+    fn open_window(w: u32, h: u32, fullscreen: u32) -> i32 = "vj_open_window"
+    fn poll_events(mut out: VjInput) -> i32 = "vj_poll_events"
+    fn render_frame(frame: VjFrame) -> i32 = "vj_render_frame"
+    fn close_window() = "vj_close_window"
+}
+
+priv fn run_vj_loop() -> u8 needs { VjNative, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("HYPERFLUX · Blood 4K Metal VJ Engine\n")?
+
+    let audio_rc = VjNative.audio_start()
+    if audio_rc == 1i32 {
+        std.sys.Stdio.write_out("  Audio: Direct macOS System Audio Tap active (listens to any music playing on your Mac!)\n")?
+    } else if audio_rc == 2i32 {
+        std.sys.Stdio.write_out("  Audio: Live Microphone input active (System Audio Tap unavailable; auto-falls back to Club Synth in silence)\n")?
+    } else {
+        std.sys.Stdio.write_out("  Audio: Club Auto-Beat 128 BPM Synth active\n")?
+    }
+
+    let win_rc = VjNative.open_window(1440u32, 810u32, 0u32)
+    if win_rc != 0i32 {
+        VjNative.audio_stop()
+        std.sys.Stdio.eprintln("hyperflux: failed to open Metal window")
+        return 1u8
+    }
+
+    let analyzer = AudioAnalyzer.new()
+    let vj = PerpetualVj.new()
+    let live_audio = VjAudioFrame {}
+    let inp = VjInput {}
+
+    while VjNative.poll_events(mut inp) > 0i32 {
+        let _ = VjNative.audio_read(mut live_audio)
+        vj.apply_input(inp, mut analyzer)
+        let metrics = analyzer.step(live_audio, inp.dt_sec)
+        let frame = vj.step(metrics, analyzer.bands, inp.dt_sec, inp.width, inp.height, inp.fps)
+        let _ = VjNative.render_frame(frame)
+    }
+
+    VjNative.close_window()
+    VjNative.audio_stop()
+    0u8
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { VjNative } {
+        run_vj_loop()?
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn simulate_perpetual_vj(frames: u64) -> (u32, u32, f32) {
+    let analyzer = AudioAnalyzer.new()
+    let vj = PerpetualVj.new()
+    let silent = VjAudioFrame {}
+    let last_scene = 0u32
+    let morph_count = 0u32
+    let last_z: f32 = 0.0
+
+    for _i in 0..frames {
+        let m = analyzer.step(silent, 0.016667)
+        let f = vj.step(m, analyzer.bands, 0.016667, 3840u32, 2160u32, 120.0)
+        if f.scene_a != last_scene {
+            morph_count += 1u32
+            last_scene = f.scene_a
+        }
+        last_z = f.cam_z
+    }
+    (last_scene, morph_count, last_z)
+}
+
+test "perpetual auto-VJ runs 1800 frames with zero heap allocations and morphs scenes automatically" {
+    let (_scene, morphs, cam_z) = simulate_perpetual_vj(1800u64)
+    assert morphs >= 1u32
+    assert cam_z > 50.0
+}
+
+test "system audio tap signal overrides synth fallback and reports SYS AUDIO LIVE" {
+    let analyzer = AudioAnalyzer.new()
+    let sys_track = VjAudioFrame {
+        bands: [1.1, 0.95, 0.5, 0.4, 0.3, 0.3, 0.2, 0.2]
+        rms: 0.22
+        peak: 0.85
+        live_active: 1u32
+        backend_kind: 1u32
+    }
+    let saw_sys_live = false
+    let saw_kick = false
+    for _i in 0..30u64 {
+        let m = analyzer.step(sys_track, 0.016667)
+        if m.audio_source == 0u32 { saw_sys_live = true }
+        if m.kick > 0.5 { saw_kick = true }
+    }
+    assert saw_sys_live
+    assert saw_kick
+}

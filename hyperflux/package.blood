@@ -1,0 +1,14 @@
+Package {
+    name: "hyperflux"
+    version: "0.1.0"
+    entry: "hyperflux.main"
+    ffi: .Some { value: Ffi {
+        symbols: ["vj_*"]
+        macos: Link {
+            c_sources: ["native/vj_audio.m", "native/vj_recorder.m", "native/vj_metal.m"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-O2"]
+            frameworks: ["AppKit", "Metal", "QuartzCore", "CoreVideo", "CoreAudio", "AudioToolbox", "Accelerate", "AVFoundation", "CoreMedia"]
+        }
+    } }
+}

@@ -1,0 +1,401 @@
+/// Perpetual Auto-VJ Autopilot: choreographs an endless, musically synchronized
+/// nightclub show — morphing smoothly across 4 3D worlds, 5 HDR palettes, kaleidoscope
+/// symmetry folds, camera flights, feedback trails, mouse steering, and beat-drop shockwaves.
+namespace hyperflux
+
+priv const SCENE_COUNT: u32 = 8u32
+priv const PALETTE_COUNT: u32 = 8u32
+
+@repr(C)
+@derive(Copy)
+pub struct VjInput {
+    pub quit: u32 = 0u32
+    pub fullscreen_toggled: u32 = 0u32
+    pub scene_key: i32 = -1i32
+    pub palette_next: u32 = 0u32
+    pub audio_mode_next: u32 = 0u32
+    pub drop_trigger: u32 = 0u32
+    pub toggle_hud: u32 = 0u32
+    pub toggle_blackout: u32 = 0u32
+    pub width: u32 = 1280u32
+    pub height: u32 = 720u32
+    pub dt_sec: f32 = 0.016667
+    pub fps: f32 = 60.0
+    pub pointer_x: f32 = 0.0
+    pub pointer_y: f32 = 0.0
+    pub scroll_dy: f32 = 0.0
+    pub flags: u32 = 0u32
+}
+
+@repr(C)
+pub struct VjFrame {
+    pub time_sec: f32 = 0.0
+    pub dt_sec: f32 = 0.016667
+    pub width: f32 = 1280.0
+    pub height: f32 = 720.0
+
+    pub scene_a: u32 = 0u32
+    pub scene_b: u32 = 0u32
+    pub scene_morph: f32 = 0.0
+    pub symmetry: f32 = 6.0
+
+    pub palette_a: u32 = 0u32
+    pub palette_b: u32 = 0u32
+    pub palette_morph: f32 = 0.0
+    pub beat_phase: f32 = 0.0
+
+    pub bass: f32 = 0.0
+    pub mid: f32 = 0.0
+    pub high: f32 = 0.0
+    pub energy: f32 = 0.0
+
+    pub kick: f32 = 0.0
+    pub snare: f32 = 0.0
+    pub drop_flash: f32 = 0.0
+    pub buildup: f32 = 0.0
+
+    pub cam_z: f32 = 0.0
+    pub cam_roll: f32 = 0.0
+    pub cam_x: f32 = 0.0
+    pub cam_y: f32 = 0.0
+
+    pub feedback: f32 = 0.58
+    pub chromatic: f32 = 0.1
+    pub particle_force: f32 = 0.5
+    pub blackout: f32 = 0.0
+
+    pub bands: [f32; 8] = [0.0; 8]
+
+    pub hud_visible: u32 = 1u32
+    pub auto_vj: u32 = 1u32
+    pub audio_source: u32 = 2u32
+    pub bpm_x10: u32 = 1280u32
+    pub fps: f32 = 60.0
+    pub input_level: f32 = 0.0
+    pub intensity: f32 = 1.0
+    pub audio_mode: u32 = 0u32
+
+    pub pulse_hist: [f32; 32] = [0.0; 32]
+    pub pulse_head: u32 = 0u32
+    pub recording: u32 = 0u32
+    pub rec_sec: f32 = 0.0
+    pub fx_flags: u32 = 0u32
+}
+
+pub struct PerpetualVj {
+    pub time_sec: f32 = 0.0
+    pub auto_vj: bool = true
+    pub hud_visible: bool = true
+    pub blackout_target: bool = false
+    pub blackout: f32 = 0.0
+    pub intensity: f32 = 1.0
+
+    pub scene_a: u32 = 0u32
+    pub scene_b: u32 = 1u32
+    pub scene_morph: f32 = 0.0
+    pub scene_morphing: bool = false
+    pub scene_beats: u64 = 0u64
+
+    pub palette_a: u32 = 0u32
+    pub palette_b: u32 = 1u32
+    pub palette_morph: f32 = 0.0
+    pub palette_speed: f32 = 0.25
+    pub palette_morphing: bool = false
+    pub palette_beats: u64 = 0u64
+
+    pub symmetry: f32 = 6.0
+    pub symmetry_target: f32 = 6.0
+
+    pub cam_z: f32 = 0.0
+    pub cam_roll: f32 = 0.0
+    pub cam_x: f32 = 0.0
+    pub cam_y: f32 = 0.0
+    pub steer_x: f32 = 0.0
+    pub steer_y: f32 = 0.0
+    pub steer_target_x: f32 = 0.0
+    pub steer_target_y: f32 = 0.0
+
+    pub drop_flash: f32 = 0.0
+    pub feedback: f32 = 0.58
+    pub chromatic: f32 = 0.12
+    pub particle_force: f32 = 0.6
+    pub rng_state: u32 = 0x1357_9BDFu32
+    pub pulse_hist: [f32; 32] = [0.0; 32]
+    pub pulse_head: u32 = 0u32
+    pub pulse_accum_dt: f32 = 0.0
+    pub fx_mode: u32 = 0u32
+    pub fx_kaleido: u32 = 0u32
+    /// 0 = 1-Tone, 1 = 2-Tone, 2 = 3-Tone Triad, 3 = Full Rainbow
+    pub color_spread: u32 = 2u32
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PerpetualVj.new() -> PerpetualVj {
+    PerpetualVj {}
+}
+
+@budget(max_heap_allocs: 0)
+priv fn smoothstep01(t: f32) -> f32 {
+    let x = clamp_f32(t, 0.0, 1.0)
+    x * x * (3.0 - 2.0 * x)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn next_rand(mut vj: PerpetualVj) -> u32 {
+    let x = vj.rng_state
+    let x1 = x ^ (x << 13u32)
+    let x2 = x1 ^ (x1 >> 17u32)
+    let x3 = x2 ^ (x2 << 5u32)
+    vj.rng_state = x3
+    x3
+}
+
+@budget(max_heap_allocs: 0)
+priv fn begin_scene_morph(mut vj: PerpetualVj, target: u32) {
+    let clamped = target % SCENE_COUNT
+    if vj.scene_morphing {
+        if vj.scene_morph > 0.5 {
+            vj.scene_a = vj.scene_b
+        }
+        vj.scene_morph = 0.0
+    }
+    if clamped == vj.scene_a {
+        vj.scene_morphing = false
+        vj.scene_morph = 0.0
+        return
+    }
+    vj.scene_b = clamped
+    vj.scene_morph = 0.0
+    vj.scene_morphing = true
+    vj.scene_beats = 0u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn begin_palette_morph(mut vj: PerpetualVj, target: u32, speed: f32) {
+    let clamped = target % PALETTE_COUNT
+    if vj.palette_morphing {
+        if vj.palette_morph > 0.5 {
+            vj.palette_a = vj.palette_b
+        }
+        vj.palette_morph = 0.0
+    }
+    if clamped == vj.palette_a {
+        vj.palette_morphing = false
+        vj.palette_morph = 0.0
+        return
+    }
+    vj.palette_b = clamped
+    vj.palette_morph = 0.0
+    vj.palette_speed = speed
+    vj.palette_morphing = true
+    vj.palette_beats = 0u64
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PerpetualVj.apply_input(mut vj: PerpetualVj, inp: VjInput, mut audio: AudioAnalyzer) {
+    if inp.scene_key == 0i32 {
+        vj.auto_vj = true
+    } else if inp.scene_key >= 1i32 && inp.scene_key <= 8i32 {
+        vj.auto_vj = false
+        begin_scene_morph(mut vj, (inp.scene_key - 1i32).to_u32())
+    }
+    if inp.palette_next != 0u32 {
+        let base = if vj.palette_morphing { vj.palette_b } else { vj.palette_a }
+        begin_palette_morph(mut vj, (base + 1u32) % PALETTE_COUNT, 2.5)
+    }
+    if inp.audio_mode_next != 0u32 {
+        audio.cycle_mode()
+    }
+    if inp.drop_trigger != 0u32 {
+        vj.drop_flash = 1.0
+        vj.particle_force = 2.6
+        if vj.auto_vj {
+            let next_pal = (vj.palette_a + 1u32 + (next_rand(mut vj) % (PALETTE_COUNT - 1u32))) % PALETTE_COUNT
+            begin_palette_morph(mut vj, next_pal, 1.4)
+        }
+    }
+    if inp.toggle_hud != 0u32 {
+        vj.hud_visible = !vj.hud_visible
+    }
+    if inp.toggle_blackout != 0u32 {
+        vj.blackout_target = !vj.blackout_target
+    }
+    if inp.scroll_dy != 0.0 {
+        vj.intensity = clamp_f32(vj.intensity + inp.scroll_dy * 0.015, 0.4, 2.2)
+    }
+    if (inp.flags & 4u32) != 0u32 {
+        // Cycle Kaleidoscope mirror folds: 0 -> 4 -> 6 -> 8 -> 0
+        vj.fx_kaleido = if vj.fx_kaleido == 0u32 { 4u32 }
+            else if vj.fx_kaleido == 4u32 { 6u32 }
+            else if vj.fx_kaleido == 6u32 { 8u32 }
+            else { 0u32 }
+    }
+    if (inp.flags & 8u32) != 0u32 {
+        vj.fx_mode = (vj.fx_mode + 1u32) % 4u32
+    }
+    if (inp.flags & 16u32) != 0u32 {
+        vj.color_spread = (vj.color_spread + 1u32) % 4u32
+    }
+    if (inp.flags & 1u32) != 0u32 {
+        vj.steer_target_x = clamp_f32(inp.pointer_x, -1.0, 1.0)
+        vj.steer_target_y = clamp_f32(inp.pointer_y, -1.0, 1.0)
+    } else {
+        vj.steer_target_x = 0.0
+        vj.steer_target_y = 0.0
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PerpetualVj.step(
+    mut vj: PerpetualVj,
+    m: AudioMetrics,
+    bands: [f32; 8],
+    dt_raw: f32,
+    w: u32,
+    h: u32,
+    fps: f32,
+) -> VjFrame {
+    let dt = clamp_f32(dt_raw, 0.001, 0.05)
+    vj.time_sec += dt
+
+    if m.beat_trigger {
+        vj.scene_beats += 1u64
+        vj.palette_beats += 1u64
+
+        if vj.auto_vj {
+            if (vj.scene_beats % 16u64) == 0u64 {
+                let r = next_rand(mut vj)
+                vj.symmetry_target = 3.0 + (r % 6u32).to_f32()
+            }
+            if vj.scene_beats >= 32u64 && !vj.scene_morphing {
+                let offset = 1u32 + (next_rand(mut vj) % (SCENE_COUNT - 1u32))
+                begin_scene_morph(mut vj, (vj.scene_a + offset) % SCENE_COUNT)
+            }
+            if vj.palette_beats >= 24u64 && !vj.palette_morphing {
+                let offset = 1u32 + (next_rand(mut vj) % (PALETTE_COUNT - 1u32))
+                begin_palette_morph(mut vj, (vj.palette_a + offset) % PALETTE_COUNT, 0.25)
+            }
+        }
+    }
+
+    if m.drop_trigger {
+        vj.drop_flash = 1.0
+        vj.particle_force = 2.5
+        if vj.auto_vj && !vj.palette_morphing {
+            let offset = 1u32 + (next_rand(mut vj) % (PALETTE_COUNT - 1u32))
+            begin_palette_morph(mut vj, (vj.palette_a + offset) % PALETTE_COUNT, 0.85)
+        }
+    } else {
+        vj.drop_flash = clamp_f32(vj.drop_flash - dt * 2.4, 0.0, 1.0)
+    }
+
+    if vj.scene_morphing {
+        vj.scene_morph += dt * 0.28
+        if vj.scene_morph >= 1.0 {
+            vj.scene_a = vj.scene_b
+            vj.scene_morph = 0.0
+            vj.scene_morphing = false
+        }
+    }
+
+    if vj.palette_morphing {
+        vj.palette_morph += dt * vj.palette_speed
+        if vj.palette_morph >= 1.0 {
+            vj.palette_a = vj.palette_b
+            vj.palette_morph = 0.0
+            vj.palette_morphing = false
+        }
+    }
+
+    vj.symmetry += (vj.symmetry_target - vj.symmetry) * clamp_f32(dt * 1.4, 0.0, 1.0)
+    vj.steer_x += (vj.steer_target_x - vj.steer_x) * clamp_f32(dt * 5.5, 0.0, 1.0)
+    vj.steer_y += (vj.steer_target_y - vj.steer_y) * clamp_f32(dt * 5.5, 0.0, 1.0)
+
+    let forward_speed = (1.65 + m.energy * 2.4 + m.kick * 3.2 + vj.drop_flash * 4.5 + m.buildup * 1.8) * vj.intensity
+    vj.cam_z += dt * forward_speed
+    let roll_rate = (0.22 * std.f32.sin(vj.time_sec * 0.23) + m.mid * 0.28 * std.f32.cos(vj.time_sec * 0.41) + vj.steer_x * 0.45) * vj.intensity
+    vj.cam_roll += dt * roll_rate
+    vj.cam_x = std.f32.sin(vj.time_sec * 0.53) * (0.38 + m.mid * 0.22) + vj.steer_x * 0.75
+    vj.cam_y = std.f32.cos(vj.time_sec * 0.41) * (0.30 + m.bass * 0.18) + vj.steer_y * 0.55
+
+    let target_fb = clamp_f32(0.54 + m.buildup * 0.26 + m.mid * 0.10 - vj.drop_flash * 0.20, 0.35, 0.82)
+    vj.feedback += (target_fb - vj.feedback) * clamp_f32(dt * 4.0, 0.0, 1.0)
+
+    let target_ca = clamp_f32((0.08 + m.kick * 0.65 + m.snare * 0.25 + vj.drop_flash * 0.90) * vj.intensity, 0.0, 1.8)
+    vj.chromatic += (target_ca - vj.chromatic) * clamp_f32(dt * 14.0, 0.0, 1.0)
+
+    let target_pf = clamp_f32((0.45 + m.bass * 1.1 + m.kick * 0.9) * vj.intensity, 0.2, 3.4)
+    vj.particle_force += (target_pf - vj.particle_force) * clamp_f32(dt * 5.0, 0.0, 1.0)
+
+    let bo_goal: f32 = if vj.blackout_target { 1.0 } else { 0.0 }
+    vj.blackout += (bo_goal - vj.blackout) * clamp_f32(dt * 6.0, 0.0, 1.0)
+
+    // Sample composite percussion/energy pulse into rolling 32-slice history every ~33ms
+    let cur_pulse = clamp_f32(
+        m.kick * 0.65 + m.snare * 0.42 + m.high * 0.28 + m.bass * 0.38 + vj.drop_flash * 0.55,
+        0.0,
+        1.35,
+    )
+    vj.pulse_accum_dt += dt
+    if vj.pulse_accum_dt >= 0.032 {
+        vj.pulse_accum_dt -= 0.032
+        if vj.pulse_accum_dt > 0.064 { vj.pulse_accum_dt = 0.0 }
+        vj.pulse_head = (vj.pulse_head + 1u32) & 31u32
+        vj.pulse_hist[vj.pulse_head.to_u64()] = cur_pulse
+    } else if cur_pulse > vj.pulse_hist[vj.pulse_head.to_u64()] {
+        // Peak-hold within the current 32ms slice so sharp snare/kick transients never slip between samples!
+        vj.pulse_hist[vj.pulse_head.to_u64()] = cur_pulse
+    }
+
+    VjFrame {
+        time_sec: vj.time_sec
+        dt_sec: dt
+        width: w.to_f32()
+        height: h.to_f32()
+
+        scene_a: vj.scene_a
+        scene_b: vj.scene_b
+        scene_morph: smoothstep01(vj.scene_morph)
+        symmetry: vj.symmetry
+
+        palette_a: vj.palette_a
+        palette_b: vj.palette_b
+        palette_morph: smoothstep01(vj.palette_morph)
+        beat_phase: m.beat_phase
+
+        bass: m.bass
+        mid: m.mid
+        high: m.high
+        energy: m.energy
+
+        kick: m.kick
+        snare: m.snare
+        drop_flash: vj.drop_flash
+        buildup: m.buildup
+
+        cam_z: vj.cam_z
+        cam_roll: vj.cam_roll
+        cam_x: vj.cam_x
+        cam_y: vj.cam_y
+
+        feedback: vj.feedback
+        chromatic: vj.chromatic
+        particle_force: vj.particle_force
+        blackout: vj.blackout
+
+        bands
+
+        hud_visible: if vj.hud_visible { 1u32 } else { 0u32 }
+        auto_vj: if vj.auto_vj { 1u32 } else { 0u32 }
+        audio_source: m.audio_source
+        bpm_x10: m.bpm_x10
+        fps
+        input_level: m.input_level
+        intensity: vj.intensity
+        audio_mode: m.audio_mode_id
+
+        pulse_hist: vj.pulse_hist
+        pulse_head: vj.pulse_head
+        fx_flags: (vj.fx_mode & 0xFFu32) | ((vj.fx_kaleido & 0xFFu32) << 8u32) | ((vj.color_spread & 0xFFu32) << 16u32)
+    }
+}
