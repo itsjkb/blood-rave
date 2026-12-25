@@ -22,8 +22,11 @@ static struct {
     BOOL prevY;
     BOOL prevL1;
     BOOL prevR1;
-    BOOL prevDpadLR;
-    BOOL prevDpadUD;
+    BOOL prevDpadL;
+    BOOL prevDpadR;
+    BOOL prevDpadU;
+    BOOL prevDpadD;
+    BOOL prevR3;
     BOOL prevMenu;
     BOOL prevR2Fire;
     BOOL started;
@@ -170,13 +173,24 @@ void vj_gamepad_poll(
         g_pad.prevL1 = l1;
         g_pad.prevR1 = r1;
 
-        // --- D-Pad: Left/Right = Kaleido Mirror, Up/Down = Post-FX ---
-        BOOL dpadLR = gp.dpad.left.isPressed || gp.dpad.right.isPressed;
-        BOOL dpadUD = gp.dpad.up.isPressed || gp.dpad.down.isPressed;
-        if (dpadLR && !g_pad.prevDpadLR) io_input->flags |= 4u; // cycle_kaleido
-        if (dpadUD && !g_pad.prevDpadUD) io_input->flags |= 8u; // cycle_fx
-        g_pad.prevDpadLR = dpadLR;
-        g_pad.prevDpadUD = dpadUD;
+        // --- D-Pad: Left = Mirror, Right = Kaleido, Up = Tile Grid, Down = Warp FX ---
+        BOOL dL = gp.dpad.left.isPressed;
+        BOOL dR = gp.dpad.right.isPressed;
+        BOOL dU = gp.dpad.up.isPressed;
+        BOOL dD = gp.dpad.down.isPressed;
+        if (dL && !g_pad.prevDpadL) io_input->flags |= 256u; // cycle_mirror (H-Mir/Quad)
+        if (dR && !g_pad.prevDpadR) io_input->flags |= 4u;   // cycle_kaleido
+        if (dU && !g_pad.prevDpadU) io_input->flags |= 512u; // cycle_tile (2x2/3x3)
+        if (dD && !g_pad.prevDpadD) io_input->flags |= 8u;   // cycle_warp (Liquid/Prism/Spiral)
+        g_pad.prevDpadL = dL;
+        g_pad.prevDpadR = dR;
+        g_pad.prevDpadU = dU;
+        g_pad.prevDpadD = dD;
+
+        // --- R3 (Right Stick Click) = Toggle Neon Edge Sharpen ---
+        BOOL r3 = (gp.rightThumbstickButton && gp.rightThumbstickButton.isPressed);
+        if (r3 && !g_pad.prevR3) io_input->flags |= 1024u; // toggle_edge
+        g_pad.prevR3 = r3;
 
         // --- Menu / Options = Toggle HUD (recording is keyboard R / HUD click only) ---
         BOOL menuBtn = gp.buttonMenu.isPressed;

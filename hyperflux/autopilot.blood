@@ -3,7 +3,7 @@
 /// symmetry folds, camera flights, feedback trails, mouse steering, and beat-drop shockwaves.
 namespace hyperflux
 
-priv const SCENE_COUNT: u32 = 8u32
+priv const SCENE_COUNT: u32 = 12u32
 priv const PALETTE_COUNT: u32 = 8u32
 
 @repr(C)
@@ -123,8 +123,12 @@ pub struct PerpetualVj {
     pub pulse_hist: [f32; 32] = [0.0; 32]
     pub pulse_head: u32 = 0u32
     pub pulse_accum_dt: f32 = 0.0
-    pub fx_mode: u32 = 0u32
+    pub fx_warp: u32 = 0u32
+    pub fx_mirror: u32 = 0u32
     pub fx_kaleido: u32 = 0u32
+    pub fx_tile: u32 = 0u32
+    pub fx_edge: u32 = 0u32
+    pub fx_strobe: u32 = 0u32
     /// 0 = 1-Tone, 1 = 2-Tone, 2 = 3-Tone Triad, 3 = Full Rainbow
     pub color_spread: u32 = 2u32
 }
@@ -195,7 +199,7 @@ priv fn begin_palette_morph(mut vj: PerpetualVj, target: u32, speed: f32) {
 pub fn PerpetualVj.apply_input(mut vj: PerpetualVj, inp: VjInput, mut audio: AudioAnalyzer) {
     if inp.scene_key == 0i32 {
         vj.auto_vj = true
-    } else if inp.scene_key >= 1i32 && inp.scene_key <= 8i32 {
+    } else if inp.scene_key >= 1i32 && inp.scene_key <= 12i32 {
         vj.auto_vj = false
         begin_scene_morph(mut vj, (inp.scene_key - 1i32).to_u32())
     }
@@ -236,17 +240,39 @@ pub fn PerpetualVj.apply_input(mut vj: PerpetualVj, inp: VjInput, mut audio: Aud
         vj.intensity = clamp_f32(vj.intensity + inp.scroll_dy * 0.015, 0.4, 2.2)
     }
     if (inp.flags & 4u32) != 0u32 {
-        // Cycle Kaleidoscope mirror folds: 0 -> 4 -> 6 -> 8 -> 0
-        vj.fx_kaleido = if vj.fx_kaleido == 0u32 { 4u32 }
-            else if vj.fx_kaleido == 4u32 { 6u32 }
-            else if vj.fx_kaleido == 6u32 { 8u32 }
-            else { 0u32 }
+        // Cycle Kaleidoscope mirror folds: 0(Off) -> 1(4x) -> 2(6x) -> 3(8x) -> 0
+        vj.fx_kaleido = (vj.fx_kaleido + 1u32) % 4u32
     }
     if (inp.flags & 8u32) != 0u32 {
-        vj.fx_mode = (vj.fx_mode + 1u32) % 4u32
+        // Cycle Warp FX: 0(Off) -> 1(Liquid) -> 2(Prism) -> 3(Spiral)
+        vj.fx_warp = (vj.fx_warp + 1u32) % 4u32
     }
     if (inp.flags & 16u32) != 0u32 {
         vj.color_spread = (vj.color_spread + 1u32) % 4u32
+    }
+    if (inp.flags & 256u32) != 0u32 {
+        // Cycle Mirror FX: 0(Off) -> 1(H-Mirror) -> 2(Quad-Mirror)
+        vj.fx_mirror = (vj.fx_mirror + 1u32) % 3u32
+    }
+    if (inp.flags & 512u32) != 0u32 {
+        // Cycle LED Tile Grid: 0(Off) -> 1(2x2) -> 2(3x3)
+        vj.fx_tile = (vj.fx_tile + 1u32) % 3u32
+    }
+    if (inp.flags & 1024u32) != 0u32 {
+        vj.fx_edge = 1u32 - vj.fx_edge
+    }
+    if (inp.flags & 2048u32) != 0u32 {
+        // Cycle Beat Strobe / Invert Punch: 0(Off) -> 1(Strobe) -> 2(Invert)
+        vj.fx_strobe = (vj.fx_strobe + 1u32) % 3u32
+    }
+    if (inp.flags & 4096u32) != 0u32 {
+        // Clear all stacked Display FX cleanly in one tap
+        vj.fx_warp = 0u32
+        vj.fx_mirror = 0u32
+        vj.fx_kaleido = 0u32
+        vj.fx_tile = 0u32
+        vj.fx_edge = 0u32
+        vj.fx_strobe = 0u32
     }
     if (inp.flags & 1u32) != 0u32 {
         vj.steer_target_x = clamp_f32(inp.pointer_x, -1.0, 1.0)
@@ -408,6 +434,12 @@ pub fn PerpetualVj.step(
 
         pulse_hist: vj.pulse_hist
         pulse_head: vj.pulse_head
-        fx_flags: (vj.fx_mode & 0xFFu32) | ((vj.fx_kaleido & 0xFFu32) << 8u32) | ((vj.color_spread & 0xFFu32) << 16u32)
+        fx_flags: (vj.fx_warp & 0xFu32)
+            | ((vj.fx_mirror & 0xFu32) << 4u32)
+            | ((vj.fx_kaleido & 0xFu32) << 8u32)
+            | ((vj.fx_tile & 0xFu32) << 12u32)
+            | ((vj.color_spread & 0xFu32) << 16u32)
+            | ((vj.fx_edge & 0x3u32) << 20u32)
+            | ((vj.fx_strobe & 0x3u32) << 22u32)
     }
 }

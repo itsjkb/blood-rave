@@ -29,7 +29,8 @@ typedef struct VjInput {
     float pointer_x;
     float pointer_y;
     float scroll_dy;
-    // bit 0=pointer, 1=rec, 2=kaleido, 3=fx, 4=color_spread, 5=prev_scene, 6=next_scene, 7=pad_connected
+    // bit 0=ptr, 1=rec, 2=kaleido, 3=warp, 4=color, 5=prev_sc, 6=next_sc, 7=pad,
+    // bit 8=mirror, 9=tile, 10=edge, 11=strobe, 12=clear_fx
     uint32_t flags;
 } VjInput;
 
@@ -85,7 +86,15 @@ typedef struct VjFrame {
     uint32_t pulse_head;
     uint32_t recording;
     float rec_sec;
-    uint32_t fx_flags; // bits 0..7=fx_mode, 8..15=kaleido_folds, 16..23=color_spread (0..3)
+    // Packed stackable FX bitfield:
+    //   bits 0..3:   fx_warp (0=Off, 1=Liquid, 2=Prism, 3=Spiral)
+    //   bits 4..7:   fx_mirror (0=Off, 1=H-Mir, 2=Quad)
+    //   bits 8..11:  fx_kaleido (0=Off, 1=4x, 2=6x, 3=8x)
+    //   bits 12..15: fx_tile (0=Off, 1=2x2, 2=3x3)
+    //   bits 16..19: color_spread (0=1-Tone, 1=2-Tone, 2=3-Tone, 3=Rainbow)
+    //   bits 20..21: fx_edge (0=Off, 1=Sobel Neon Edge)
+    //   bits 22..23: fx_strobe (0=Off, 1=Beat Strobe, 2=Invert Punch)
+    uint32_t fx_flags;
 } VjFrame;
 
 typedef void (*VjAudioRecordCallback)(const float *mono_samples, uint32_t count, double sample_rate);

@@ -117,6 +117,10 @@ typedef struct VjParticle {
 
     if (event.keyCode == 53 || ch == 'q') {
         _pendingInput.quit = 1;
+    } else if (event.keyCode == 123 || ch == '[') { // Left arrow or [
+        _pendingInput.flags |= 32u; // prev_scene
+    } else if (event.keyCode == 124 || ch == ']') { // Right arrow or ]
+        _pendingInput.flags |= 64u; // next_scene
     } else if (ch == 'f') {
         _pendingInput.fullscreen_toggled = 1;
         [self.window toggleFullScreen:nil];
@@ -138,12 +142,30 @@ typedef struct VjParticle {
         _pendingInput.scene_key = 7;
     } else if (ch == '8') {
         _pendingInput.scene_key = 8;
+    } else if (ch == '9') {
+        _pendingInput.scene_key = 9;
+    } else if (ch == '-') {
+        _pendingInput.scene_key = 10;
+    } else if (ch == '=') {
+        _pendingInput.scene_key = 11;
+    } else if (ch == '\\') {
+        _pendingInput.scene_key = 12;
     } else if (ch == 'k') {
-        _pendingInput.flags |= 4u; // cycle_kaleido
-    } else if (ch == 'e') {
-        _pendingInput.flags |= 8u; // cycle_fx
+        _pendingInput.flags |= 4u;    // cycle_kaleido
+    } else if (ch == 'w' || ch == 'e') {
+        _pendingInput.flags |= 8u;    // cycle_warp (Liquid/Prism/Spiral)
     } else if (ch == 'c') {
-        _pendingInput.flags |= 16u; // cycle_color_spread
+        _pendingInput.flags |= 16u;   // cycle_color_spread
+    } else if (ch == 'x') {
+        _pendingInput.flags |= 256u;  // cycle_mirror (H-Mir/Quad)
+    } else if (ch == 't') {
+        _pendingInput.flags |= 512u;  // cycle_tile (2x2/3x3)
+    } else if (ch == 'n') {
+        _pendingInput.flags |= 1024u; // toggle_edge (Sobel Neon Edge)
+    } else if (ch == 'v') {
+        _pendingInput.flags |= 2048u; // cycle_strobe (Strobe/Invert)
+    } else if (ch == 'z') {
+        _pendingInput.flags |= 4096u; // clear all stacked FX
     } else if (ch == 'p') {
         _pendingInput.palette_next = 1;
     } else if (ch == 'm') {
@@ -170,9 +192,18 @@ typedef struct VjParticle {
 - (void)onBtnScene6:(id)sender     { (void)sender; _pendingInput.scene_key = 6; [self.window makeFirstResponder:self]; }
 - (void)onBtnScene7:(id)sender     { (void)sender; _pendingInput.scene_key = 7; [self.window makeFirstResponder:self]; }
 - (void)onBtnScene8:(id)sender     { (void)sender; _pendingInput.scene_key = 8; [self.window makeFirstResponder:self]; }
+- (void)onBtnScene9:(id)sender     { (void)sender; _pendingInput.scene_key = 9; [self.window makeFirstResponder:self]; }
+- (void)onBtnScene10:(id)sender    { (void)sender; _pendingInput.scene_key = 10; [self.window makeFirstResponder:self]; }
+- (void)onBtnScene11:(id)sender    { (void)sender; _pendingInput.scene_key = 11; [self.window makeFirstResponder:self]; }
+- (void)onBtnScene12:(id)sender    { (void)sender; _pendingInput.scene_key = 12; [self.window makeFirstResponder:self]; }
 - (void)onBtnKaleido:(id)sender    { (void)sender; _pendingInput.flags |= 4u; [self.window makeFirstResponder:self]; }
-- (void)onBtnFx:(id)sender         { (void)sender; _pendingInput.flags |= 8u; [self.window makeFirstResponder:self]; }
+- (void)onBtnWarp:(id)sender       { (void)sender; _pendingInput.flags |= 8u; [self.window makeFirstResponder:self]; }
 - (void)onBtnColors:(id)sender     { (void)sender; _pendingInput.flags |= 16u; [self.window makeFirstResponder:self]; }
+- (void)onBtnMirror:(id)sender     { (void)sender; _pendingInput.flags |= 256u; [self.window makeFirstResponder:self]; }
+- (void)onBtnTile:(id)sender       { (void)sender; _pendingInput.flags |= 512u; [self.window makeFirstResponder:self]; }
+- (void)onBtnEdge:(id)sender       { (void)sender; _pendingInput.flags |= 1024u; [self.window makeFirstResponder:self]; }
+- (void)onBtnStrobe:(id)sender     { (void)sender; _pendingInput.flags |= 2048u; [self.window makeFirstResponder:self]; }
+- (void)onBtnClearFx:(id)sender    { (void)sender; _pendingInput.flags |= 4096u; [self.window makeFirstResponder:self]; }
 - (void)onBtnPalette:(id)sender    { (void)sender; _pendingInput.palette_next = 1; [self.window makeFirstResponder:self]; }
 - (void)onBtnAudio:(id)sender      { (void)sender; _pendingInput.audio_mode_next = 1; [self.window makeFirstResponder:self]; }
 - (void)onBtnDrop:(id)sender       { (void)sender; _pendingInput.drop_trigger = 1; [self.window makeFirstResponder:self]; }
@@ -204,11 +235,16 @@ static struct {
     NSTextField *perfLabel;
     NSTextField *hintLabel;
     NSButton *autoBtn;
-    NSButton *sceneBtns[8];
+    NSButton *sceneBtns[12];
     NSButton *paletteBtn;
     NSButton *colorsBtn;
     NSButton *kaleidoBtn;
-    NSButton *fxBtn;
+    NSButton *mirrorBtn;
+    NSButton *tileBtn;
+    NSButton *warpBtn;
+    NSButton *edgeBtn;
+    NSButton *strobeBtn;
+    NSButton *clearFxBtn;
     NSButton *audioBtn;
     NSButton *blackoutBtn;
     NSButton *recButton;
@@ -294,7 +330,7 @@ static void build_hud_overlay(VjMetalView *parent) {
     g_vj.sceneLabel = make_hud_label(monoBold, [NSColor colorWithWhite:0.96 alpha:1.0], NSTextAlignmentCenter);
     g_vj.perfLabel  = make_hud_label(monoMed,  [NSColor colorWithWhite:0.74 alpha:1.0], NSTextAlignmentRight);
     g_vj.hintLabel  = make_hud_label(hintFont, [NSColor colorWithWhite:0.65 alpha:1.0], NSTextAlignmentCenter);
-    g_vj.hintLabel.stringValue = @"1-4 Geometric · 5-8 Organic · [C] Color Count (1-Tone/2-Tone/Triad/Rainbow) · [K] Kaleido · [E] FX · [R] Rec MP4 · [H] Hide";
+    g_vj.hintLabel.stringValue = @"Stack FX freely: [K] Kaleido · [X] Mirror · [T] Tile · [W] Warp · [N] Edge · [V] Strobe · [Z] Clear FX · [H] Hide HUD";
 
     NSStackView *topRow = [NSStackView stackViewWithViews:@[g_vj.audioLabel, g_vj.sceneLabel, g_vj.perfLabel]];
     topRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
@@ -302,45 +338,60 @@ static void build_hud_overlay(VjMetalView *parent) {
     topRow.alignment = NSLayoutAttributeCenterY;
     topRow.translatesAutoresizingMaskIntoConstraints = NO;
 
-    g_vj.recButton   = make_hud_btn(@"[R] Rec",      parent, @selector(onBtnRec:));
-    g_vj.autoBtn     = make_hud_btn(@"[0] Auto",     parent, @selector(onBtnAuto:));
-    g_vj.sceneBtns[0] = make_hud_btn(@"[1] Tunnel",  parent, @selector(onBtnScene1:));
-    g_vj.sceneBtns[1] = make_hud_btn(@"[2] Fractal", parent, @selector(onBtnScene2:));
-    g_vj.sceneBtns[2] = make_hud_btn(@"[3] Lattice", parent, @selector(onBtnScene3:));
-    g_vj.sceneBtns[3] = make_hud_btn(@"[4] Vortex",  parent, @selector(onBtnScene4:));
-    g_vj.sceneBtns[4] = make_hud_btn(@"[5] Jelly",   parent, @selector(onBtnScene5:));
-    g_vj.sceneBtns[5] = make_hud_btn(@"[6] Coral",   parent, @selector(onBtnScene6:));
-    g_vj.sceneBtns[6] = make_hud_btn(@"[7] Nebula",  parent, @selector(onBtnScene7:));
-    g_vj.sceneBtns[7] = make_hud_btn(@"[8] Mycelia", parent, @selector(onBtnScene8:));
+    g_vj.recButton     = make_hud_btn(@"[R] Rec",     parent, @selector(onBtnRec:));
+    g_vj.autoBtn       = make_hud_btn(@"[0] Auto",    parent, @selector(onBtnAuto:));
+    g_vj.sceneBtns[0]  = make_hud_btn(@"1 Tunnel",    parent, @selector(onBtnScene1:));
+    g_vj.sceneBtns[1]  = make_hud_btn(@"2 Fractal",   parent, @selector(onBtnScene2:));
+    g_vj.sceneBtns[2]  = make_hud_btn(@"3 Lattice",   parent, @selector(onBtnScene3:));
+    g_vj.sceneBtns[3]  = make_hud_btn(@"4 Vortex",    parent, @selector(onBtnScene4:));
+    g_vj.sceneBtns[4]  = make_hud_btn(@"5 Jelly",     parent, @selector(onBtnScene5:));
+    g_vj.sceneBtns[5]  = make_hud_btn(@"6 Coral",     parent, @selector(onBtnScene6:));
+    g_vj.sceneBtns[6]  = make_hud_btn(@"7 Nebula",    parent, @selector(onBtnScene7:));
+    g_vj.sceneBtns[7]  = make_hud_btn(@"8 Mycelia",   parent, @selector(onBtnScene8:));
+    g_vj.sceneBtns[8]  = make_hud_btn(@"9 Laser",     parent, @selector(onBtnScene9:));
+    g_vj.sceneBtns[9]  = make_hud_btn(@"- Circuit",   parent, @selector(onBtnScene10:));
+    g_vj.sceneBtns[10] = make_hud_btn(@"= Flux",      parent, @selector(onBtnScene11:));
+    g_vj.sceneBtns[11] = make_hud_btn(@"\\ Eclipse",  parent, @selector(onBtnScene12:));
 
     NSStackView *sceneRow = [NSStackView stackViewWithViews:@[
         g_vj.autoBtn,
         g_vj.sceneBtns[0], g_vj.sceneBtns[1], g_vj.sceneBtns[2], g_vj.sceneBtns[3],
         g_vj.sceneBtns[4], g_vj.sceneBtns[5], g_vj.sceneBtns[6], g_vj.sceneBtns[7],
+        g_vj.sceneBtns[8], g_vj.sceneBtns[9], g_vj.sceneBtns[10], g_vj.sceneBtns[11],
     ]];
     sceneRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
-    sceneRow.spacing = 5.0;
+    sceneRow.spacing = 4.0;
     sceneRow.alignment = NSLayoutAttributeCenterY;
     sceneRow.translatesAutoresizingMaskIntoConstraints = NO;
 
     g_vj.paletteBtn  = make_hud_btn(@"[P] BLOOD",    parent, @selector(onBtnPalette:));
     g_vj.colorsBtn   = make_hud_btn(@"[C] 3-TONE",   parent, @selector(onBtnColors:));
     g_vj.kaleidoBtn  = make_hud_btn(@"[K] K:OFF",    parent, @selector(onBtnKaleido:));
-    g_vj.fxBtn       = make_hud_btn(@"[E] FX:OFF",   parent, @selector(onBtnFx:));
+    g_vj.mirrorBtn   = make_hud_btn(@"[X] MIR:OFF",  parent, @selector(onBtnMirror:));
+    g_vj.tileBtn     = make_hud_btn(@"[T] TILE:OFF", parent, @selector(onBtnTile:));
+    g_vj.warpBtn     = make_hud_btn(@"[W] WRP:OFF",  parent, @selector(onBtnWarp:));
+    g_vj.edgeBtn     = make_hud_btn(@"[N] EDGE",     parent, @selector(onBtnEdge:));
+    g_vj.strobeBtn   = make_hud_btn(@"[V] STB:OFF",  parent, @selector(onBtnStrobe:));
+    g_vj.clearFxBtn  = make_hud_btn(@"[Z] ClrFX",    parent, @selector(onBtnClearFx:));
     g_vj.audioBtn    = make_hud_btn(@"[M] AUTO",     parent, @selector(onBtnAudio:));
     g_vj.blackoutBtn = make_hud_btn(@"[B] Black",    parent, @selector(onBtnBlackout:));
 
     NSStackView *btnRow = [NSStackView stackViewWithViews:@[
-        make_hud_btn(@"[F] Full",     parent, @selector(onBtnFullscreen:)),
+        make_hud_btn(@"[F] Full", parent, @selector(onBtnFullscreen:)),
         g_vj.paletteBtn,
         g_vj.colorsBtn,
         g_vj.kaleidoBtn,
-        g_vj.fxBtn,
+        g_vj.mirrorBtn,
+        g_vj.tileBtn,
+        g_vj.warpBtn,
+        g_vj.edgeBtn,
+        g_vj.strobeBtn,
+        g_vj.clearFxBtn,
         g_vj.audioBtn,
-        make_hud_btn(@"[Space] Drop", parent, @selector(onBtnDrop:)),
+        make_hud_btn(@"[Spc] Drop", parent, @selector(onBtnDrop:)),
         g_vj.recButton,
         g_vj.blackoutBtn,
-        make_hud_btn(@"[H] Hide",     parent, @selector(onBtnHideHud:)),
+        make_hud_btn(@"[H] Hide", parent, @selector(onBtnHideHud:)),
     ]];
     btnRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
     btnRow.spacing = 5.0;
@@ -404,36 +455,45 @@ static void update_hud_text(const VjFrame *u) {
         g_vj.audioLabel.stringValue = [NSString stringWithFormat:@"\u25CF %@  %@", why, meter];
     }
 
-    static const char *kScenes[8] = {
+    static const char *kScenes[12] = {
         "1 TUNNEL", "2 FRACTAL", "3 LATTICE", "4 VORTEX",
-        "5 JELLY", "6 CORAL", "7 NEBULA", "8 MYCELIUM"
+        "5 JELLY", "6 CORAL", "7 NEBULA", "8 MYCELIA",
+        "9 LASER", "10 CIRCUIT", "11 FLUX", "12 ECLIPSE"
     };
     static const char *kPalettes[8] = {
         "BLOOD NEON", "CYBER ACID", "ULTRAVIOLET", "SOLAR MELT",
         "DEEP ABYSS", "BIOLUME", "MYCELIA", "SAKURA"
     };
-    static const char *kFxNames[4] = { "", " · LIQUID", " · PRISM", " · LASER" };
     static const char *kColorNames[4] = { "1-TONE", "2-TONE", "3-TONE", "RAINBOW" };
-    uint32_t sa = (u->scene_morph > 0.01f && u->scene_b < 8u) ? u->scene_b : (u->scene_a < 8u ? u->scene_a : 0u);
+    uint32_t sa = (u->scene_morph > 0.01f && u->scene_b < 12u) ? u->scene_b : (u->scene_a < 12u ? u->scene_a : 0u);
     uint32_t pa = (u->palette_morph > 0.01f && u->palette_b < 8u) ? u->palette_b : (u->palette_a < 8u ? u->palette_a : 0u);
-    uint32_t fxm = u->fx_flags & 0xFFu;
-    uint32_t kfolds = (u->fx_flags >> 8u) & 0xFFu;
-    uint32_t cspread = (u->fx_flags >> 16u) & 0xFFu;
+    uint32_t fxWarp   = (u->fx_flags >> 0u) & 0xFu;
+    uint32_t fxMir    = (u->fx_flags >> 4u) & 0xFu;
+    uint32_t fxKal    = (u->fx_flags >> 8u) & 0xFu;
+    uint32_t fxTile   = (u->fx_flags >> 12u) & 0xFu;
+    uint32_t cspread  = (u->fx_flags >> 16u) & 0xFu;
+    uint32_t fxEdge   = (u->fx_flags >> 20u) & 0x3u;
+    uint32_t fxStrobe = (u->fx_flags >> 22u) & 0x3u;
     const char *modeStr = u->auto_vj ? "AUTO-VJ" : "MANUAL";
     const char *cStr = kColorNames[cspread < 4u ? cspread : 2u];
-    if (kfolds >= 4u) {
-        g_vj.sceneLabel.stringValue = [NSString stringWithFormat:@"%s · %s · %s [%s] · K%u%s",
-                                       modeStr, kScenes[sa], kPalettes[pa], cStr, kfolds, kFxNames[fxm < 4u ? fxm : 0u]];
+    uint32_t activeFxCount = (fxWarp > 0u) + (fxMir > 0u) + (fxKal > 0u) + (fxTile > 0u) + (fxEdge > 0u) + (fxStrobe > 0u);
+    if (activeFxCount > 0u) {
+        g_vj.sceneLabel.stringValue = [NSString stringWithFormat:@"%s · %s · %s [%s] · %u FX",
+                                       modeStr, kScenes[sa], kPalettes[pa], cStr, activeFxCount];
     } else {
-        g_vj.sceneLabel.stringValue = [NSString stringWithFormat:@"%s · %s · %s [%s]%s",
-                                       modeStr, kScenes[sa], kPalettes[pa], cStr, kFxNames[fxm < 4u ? fxm : 0u]];
+        g_vj.sceneLabel.stringValue = [NSString stringWithFormat:@"%s · %s · %s [%s]",
+                                       modeStr, kScenes[sa], kPalettes[pa], cStr];
     }
 
     static const char *kPalShort[8] = {
         "BLOOD", "CYBER", "ULTRA", "SOLAR",
         "ABYSS", "BIOLUME", "MYCELIA", "SAKURA"
     };
-    static const char *kFxShort[4] = { "FX:OFF", "LIQUID", "PRISM", "LASER" };
+    static const char *kWarpShort[4]   = { "WRP:OFF", "LIQUID", "PRISM", "SPIRAL" };
+    static const char *kMirShort[3]    = { "MIR:OFF", "H-MIR", "QUAD" };
+    static const char *kTileShort[3]   = { "TILE:OFF", "2\xC3\x97" "2", "3\xC3\x97" "3" };
+    static const char *kKalShort[4]    = { "K:OFF", "K:4\xC3\x97", "K:6\xC3\x97", "K:8\xC3\x97" };
+    static const char *kStrobeShort[3] = { "STB:OFF", "STROBE", "INVERT" };
     static const char *kAudioModeShort[3] = { "AUTO", "LIVE", "SYNTH" };
     NSColor *dimCol = [NSColor colorWithWhite:0.78 alpha:1.0];
     NSColor *cyanCol = [NSColor colorWithRed:0.22 green:0.95 blue:1.0 alpha:1.0];
@@ -441,22 +501,35 @@ static void update_hud_text(const VjFrame *u) {
     NSColor *pinkCol = [NSColor colorWithRed:1.0 green:0.42 blue:0.78 alpha:1.0];
     NSColor *goldCol = [NSColor colorWithRed:1.0 green:0.82 blue:0.28 alpha:1.0];
 
-    static const char *kSceneBtnNames[8] = {
-        "[1] Tunnel", "[2] Fractal", "[3] Lattice", "[4] Vortex",
-        "[5] Jelly", "[6] Coral", "[7] Nebula", "[8] Mycelia"
+    static const char *kSceneBtnNames[12] = {
+        "1 Tunnel", "2 Fractal", "3 Lattice", "4 Vortex",
+        "5 Jelly", "6 Coral", "7 Nebula", "8 Mycelia",
+        "9 Laser", "- Circuit", "= Flux", "\\ Eclipse"
     };
     set_btn_style(g_vj.autoBtn, @"[0] Auto", u->auto_vj ? greenCol : dimCol);
-    for (uint32_t i = 0; i < 8u; i++) {
+    for (uint32_t i = 0; i < 12u; i++) {
         set_btn_style(g_vj.sceneBtns[i], [NSString stringWithUTF8String:kSceneBtnNames[i]], (i == sa) ? cyanCol : dimCol);
     }
     set_btn_style(g_vj.paletteBtn, [NSString stringWithFormat:@"[P] %s", kPalShort[pa]], pinkCol);
     set_btn_style(g_vj.colorsBtn, [NSString stringWithFormat:@"[C] %s", cStr],
                   (cspread == 3u) ? goldCol : (cspread == 2u ? cyanCol : dimCol));
     set_btn_style(g_vj.kaleidoBtn,
-                  kfolds >= 4u ? [NSString stringWithFormat:@"[K] K:%u\u00D7", kfolds] : @"[K] K:OFF",
-                  kfolds >= 4u ? cyanCol : dimCol);
-    set_btn_style(g_vj.fxBtn, [NSString stringWithFormat:@"[E] %s", kFxShort[fxm < 4u ? fxm : 0u]],
-                  fxm > 0u ? cyanCol : dimCol);
+                  [NSString stringWithFormat:@"[K] %@", [NSString stringWithUTF8String:kKalShort[fxKal < 4u ? fxKal : 0u]]],
+                  fxKal > 0u ? cyanCol : dimCol);
+    set_btn_style(g_vj.mirrorBtn,
+                  [NSString stringWithFormat:@"[X] %s", kMirShort[fxMir < 3u ? fxMir : 0u]],
+                  fxMir > 0u ? cyanCol : dimCol);
+    set_btn_style(g_vj.tileBtn,
+                  [NSString stringWithFormat:@"[T] %@", [NSString stringWithUTF8String:kTileShort[fxTile < 3u ? fxTile : 0u]]],
+                  fxTile > 0u ? cyanCol : dimCol);
+    set_btn_style(g_vj.warpBtn,
+                  [NSString stringWithFormat:@"[W] %s", kWarpShort[fxWarp < 4u ? fxWarp : 0u]],
+                  fxWarp > 0u ? cyanCol : dimCol);
+    set_btn_style(g_vj.edgeBtn, fxEdge ? @"[N] EDGE:ON" : @"[N] EDGE", fxEdge ? goldCol : dimCol);
+    set_btn_style(g_vj.strobeBtn,
+                  [NSString stringWithFormat:@"[V] %s", kStrobeShort[fxStrobe < 3u ? fxStrobe : 0u]],
+                  fxStrobe > 0u ? pinkCol : dimCol);
+    set_btn_style(g_vj.clearFxBtn, @"[Z] ClrFX", activeFxCount > 0u ? goldCol : dimCol);
     uint32_t am = u->audio_mode < 3u ? u->audio_mode : 0u;
     set_btn_style(g_vj.audioBtn, [NSString stringWithFormat:@"[M] %s", kAudioModeShort[am]],
                   (am == 1u) ? cyanCol : (am == 2u ? pinkCol : greenCol));
@@ -860,11 +933,16 @@ void vj_close_window(void) {
         g_vj.perfLabel = nil;
         g_vj.hintLabel = nil;
         g_vj.autoBtn = nil;
-        for (int i = 0; i < 8; i++) g_vj.sceneBtns[i] = nil;
+        for (int i = 0; i < 12; i++) g_vj.sceneBtns[i] = nil;
         g_vj.paletteBtn = nil;
         g_vj.colorsBtn = nil;
         g_vj.kaleidoBtn = nil;
-        g_vj.fxBtn = nil;
+        g_vj.mirrorBtn = nil;
+        g_vj.tileBtn = nil;
+        g_vj.warpBtn = nil;
+        g_vj.edgeBtn = nil;
+        g_vj.strobeBtn = nil;
+        g_vj.clearFxBtn = nil;
         g_vj.audioBtn = nil;
         g_vj.blackoutBtn = nil;
         g_vj.recButton = nil;

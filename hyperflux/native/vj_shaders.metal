@@ -114,7 +114,7 @@ static inline float3 palette(float t, constant VjFrame &u) {
     float3 c1 = palette_single(t, u.palette_b);
     float3 themed = mix(c0, c1, clamp(u.palette_morph, 0.0, 1.0));
 
-    uint spread = (u.fx_flags >> 16u) & 0xFFu;
+    uint spread = (u.fx_flags >> 16u) & 0xFu;
     if (spread == 0u) {
         // 1-TONE: tight monochrome focused around the core hue of the active palette
         float3 core = mix(palette_single(0.25, u.palette_a), palette_single(0.25, u.palette_b), clamp(u.palette_morph, 0.0, 1.0));
@@ -436,6 +436,139 @@ static inline float sdf_mycelium(float3 p, constant VjFrame &u) {
     return max(smin(vines, spore, 0.28), corridor);
 }
 
+// Scene 8 (Key 9): Volumetric Nightclub Laser Stage (RenderWave-inspired)
+static inline float sdf_laser_stage(float3 p, constant VjFrame &u) {
+    float3 q = p;
+    q.z = fmod(q.z + 1000.0, 4.4) - 2.2;
+
+    // Sweeping overhead fan of razor-thin club laser beams anchored to ceiling rig emitters
+    float sweep = sin(u.time_sec * 1.15 + u.mid * 1.4) * 0.65;
+    float3 lp = q - float3(0.0, 2.35, 0.0);
+    lp.xy = rot2(sweep) * lp.xy;
+    // Polar fan of 7 crisp laser sheets radiating downward
+    float ang = atan2(lp.y, lp.x);
+    float fan_n = 7.0 + floor(clamp(u.symmetry * 0.5, 0.0, 4.0));
+    float sector = 3.1415926 / fan_n;
+    float fa = abs(fmod(ang + 6.2831853, sector) - sector * 0.5);
+    float beam_r = length(lp.xy);
+    float laser_fan = length(float2(fa * beam_r, lp.z)) - (0.018 + u.high * 0.022 + u.snare * 0.025);
+
+    // Side cross-rig strobe beams sweeping in opposite phase
+    float3 side_p = float3(abs(q.x) - 2.6, q.y, q.z);
+    side_p.xy = rot2(-sweep * 0.85 + 0.55) * side_p.xy;
+    float side_beam = length(float2(side_p.y, side_p.z)) - (0.022 + u.kick * 0.035);
+
+    // Horizontal liquid-sky laser scan plane rising/falling with vocals & bass
+    float plane_y = sin(u.time_sec * 1.6 + q.z * 0.9) * (0.65 + u.bass * 0.55) - 0.55;
+    float scan_plane = abs(q.y - plane_y) - (0.014 + u.mid * 0.016);
+    // Modulate plane into crisp laser slats
+    float slats = abs(sin(q.x * 3.8 + u.time_sec * 2.5)) * 0.12;
+    float liquid_sky = max(scan_plane, slats - 0.04);
+
+    // Overhead truss ring framing the stage
+    float truss = abs(length(float2(length(p.xy) - (2.85 + u.kick * 0.2), q.z)) - 0.06);
+
+    return min(min(laser_fan, side_beam), min(liquid_sky, truss));
+}
+
+// Scene 9 (Key 10 / -): Cyberpunk PCB Circuit Canyon
+static inline float sdf_circuit(float3 p, constant VjFrame &u) {
+    float3 q = p;
+    // Mirror horizontally & vertically into an infinite 4-wall microchip canyon
+    float3 a = abs(q);
+    float wall_dist = 2.15 + u.bass * 0.25 - max(a.x, a.y);
+
+    // Quantized orthogonal PCB grid coordinates on the canyon walls
+    float2 grid_uv = (a.x > a.y) ? float2(q.y, q.z) : float2(q.x, q.z);
+    float2 cell_id = floor(grid_uv * 1.25);
+    float2 cell_f = fract(grid_uv * 1.25) - 0.5;
+
+    // Pseudo-random per-cell circuit orientation (90 deg & 45 deg traces)
+    float h = fract(sin(dot(cell_id, float2(127.1, 311.7))) * 43758.5453);
+    float2 tf = (h > 0.5) ? float2(cell_f.x, cell_f.y) : float2(cell_f.y, -cell_f.x);
+    float trace_line = min(abs(tf.x), abs(tf.y));
+    float diag_trace = abs(tf.x + tf.y) * 0.7071;
+    float trace = (h > 0.72) ? diag_trace : trace_line;
+
+    // Solder pad vias at trace junctions pulsing on snare/hat hits
+    float via = length(cell_f) - (0.10 + u.snare * 0.06 + u.high * 0.04);
+    float pcb_relief = min(trace - 0.045, via);
+
+    // Combine canyon walls with raised luminous circuit traces
+    float canyon = max(abs(wall_dist) - 0.05, pcb_relief * 0.45);
+
+    // Pulsing floating data bus rails rushing down the center
+    float3 rail_p = float3(abs(q.x) - (1.25 + u.kick * 0.16), abs(q.y) - 1.25, fmod(q.z + 1000.0, 1.6) - 0.8);
+    float3 rb = abs(rail_p) - float3(0.055 + u.bass * 0.04, 0.055, 0.55);
+    float rails = length(max(rb, 0.0)) + min(max(rb.x, max(rb.y, rb.z)), 0.0);
+
+    return min(canyon, rails);
+}
+
+// Scene 10 (Key 11 / =): MilkDrop-Style Swirling Fluid Fluxfield + 3D FFT Waveform Ribbon
+static inline float sdf_fluxfield(float3 p, constant VjFrame &u) {
+    float3 q = p;
+    float t = u.time_sec * 0.75;
+
+    // Classic MilkDrop-style swirling curl-warped space
+    float r = length(q.xy);
+    q.xy = rot2(r * 0.45 - t * 0.65 + q.z * 0.18) * q.xy;
+    float3 w = q;
+    w.xy += 0.55 * float2(sin(w.y * 1.4 + w.z * 0.6 + t), cos(w.x * 1.4 - w.z * 0.6 - t * 0.9));
+    w.xy += 0.28 * float2(cos(w.x * 2.6 - t * 1.4), sin(w.y * 2.6 + t * 1.2)) * (0.7 + u.mid * 0.8);
+
+    // Swirling fluid plasma rings
+    float fluid = abs(sin(length(w.xy) * 2.2 - t * 2.4 + w.z * 0.5)) * 0.24 - (0.03 + u.bass * 0.04);
+
+    // Live 3D FFT Oscilloscope Waveform Ribbon snaking down the center of the fluxfield!
+    float band_pos = clamp((p.x + 2.2) / 4.4, 0.0, 0.999) * 7.0;
+    uint bi0 = uint(floor(band_pos));
+    uint bi1 = min(bi0 + 1u, 7u);
+    float b_val = mix(u.bands[bi0], u.bands[bi1], fract(band_pos));
+    float wave_y = sin(p.x * 2.8 + p.z * 1.4 - t * 4.5) * (0.35 + b_val * 0.95);
+    float3 wp = float3(p.x, p.y - wave_y, fmod(p.z + 1000.0, 3.0) - 1.5);
+    float ribbon = length(float2(wp.y, wp.z)) - (0.045 + u.kick * 0.06 + b_val * 0.05);
+
+    // Mirrored twin harmonic wave
+    float wave_y2 = -wave_y * 0.85 + 0.25 * cos(p.x * 3.5 - t * 3.2);
+    float3 wp2 = float3(p.x, p.y - wave_y2, fmod(p.z + 1001.5, 3.0) - 1.5);
+    float ribbon2 = length(float2(wp2.y, wp2.z)) - (0.035 + u.high * 0.04);
+
+    float d_rib = smin(ribbon, ribbon2, 0.18);
+    return min(d_rib, max(fluid, 0.95 - r));
+}
+
+// Scene 11 (Key 12 / \): Deep Space Gravitational Eclipse & Planetary Rings
+static inline float sdf_eclipse(float3 p, constant VjFrame &u) {
+    float3 q = p;
+    q.z = fmod(q.z + 1000.0, 8.0) - 4.0;
+
+    // Blazing solar/black-hole corona ring surrounding a pitch-black occulted sphere
+    float core_r = 1.15 + u.kick * 0.22 + u.bass * 0.14;
+    float corona_shell = abs(length(q) - core_r) - (0.035 + u.kick * 0.05);
+
+    // Tilted concentric planetary accretion rings orbiting the eclipse
+    float3 rq = q;
+    rq.yz = rot2(0.95 + sin(u.time_sec * 0.35) * 0.25) * rq.yz;
+    rq.xz = rot2(u.time_sec * 0.45) * rq.xz;
+    float r_ring = length(rq.xz);
+    float ring1 = length(float2(r_ring - (2.05 + u.bass * 0.25), rq.y)) - (0.032 + u.mid * 0.03);
+    float ring2 = length(float2(r_ring - (2.65 + u.kick * 0.28), rq.y)) - (0.025 + u.high * 0.03);
+
+    // Second perpendicular orbital halo
+    float3 rq2 = q;
+    rq2.xy = rot2(-0.65 - u.time_sec * 0.25) * rq2.xy;
+    rq2.yz = rot2(1.15) * rq2.yz;
+    float ring3 = length(float2(length(rq2.xz) - (1.68 + u.snare * 0.22), rq2.y)) - 0.024;
+
+    // Gravitational starburst light rays radiating out from behind the eclipse
+    float2 sp = kfold(q.xy, 10.0);
+    sp = rot2(0.15 * sin(u.time_sec * 0.8 + q.z * 0.4)) * sp;
+    float ray = max(length(float2(sp.y, q.z)) - (0.020 + u.high * 0.025), core_r - length(q.xy));
+
+    return min(min(corona_shell, min(ring1, min(ring2, ring3))), ray);
+}
+
 static inline float eval_scene(float3 p, uint idx, constant VjFrame &u) {
     if (idx == 0u) return sdf_tunnel(p, u);
     if (idx == 1u) return sdf_fractal(p, u);
@@ -444,7 +577,11 @@ static inline float eval_scene(float3 p, uint idx, constant VjFrame &u) {
     if (idx == 4u) return sdf_jelly(p, u);
     if (idx == 5u) return sdf_coral(p, u);
     if (idx == 6u) return sdf_nebula(p, u);
-    return sdf_mycelium(p, u);
+    if (idx == 7u) return sdf_mycelium(p, u);
+    if (idx == 8u) return sdf_laser_stage(p, u);
+    if (idx == 9u) return sdf_circuit(p, u);
+    if (idx == 10u) return sdf_fluxfield(p, u);
+    return sdf_eclipse(p, u);
 }
 
 static inline float map_world(float3 p, constant VjFrame &u) {
@@ -464,11 +601,12 @@ fragment float4 raymarch_fs(
     float2 res = max(float2(u.width, u.height), float2(1.0));
     float2 uv = (in.uv - 0.5) * float2(res.x / res.y, 1.0);
 
-    // Optional live screen-space Kaleidoscope Mirror FX ([K] key: 4, 6, or 8 folds!)
-    uint k_folds = (u.fx_flags >> 8u) & 0xFFu;
-    if (k_folds >= 4u) {
+    // Optional live screen-space Kaleidoscope Mirror FX ([K] key: 1=4x, 2=6x, 3=8x folds!)
+    uint k_idx = (u.fx_flags >> 8u) & 0xFu;
+    if (k_idx > 0u) {
+        float k_folds = (k_idx == 1u) ? 4.0 : ((k_idx == 2u) ? 6.0 : 8.0);
         uv = rot2(u.time_sec * 0.14) * uv;
-        uv = kfold(uv, float(k_folds));
+        uv = kfold(uv, k_folds);
     }
 
     uv = rot2(u.cam_roll) * uv;
@@ -538,13 +676,18 @@ fragment float4 raymarch_fs(
     float3 current_col = accum;
 
     float2 fb_uv = in.uv - 0.5;
-    float zoom = 1.0 - (0.008 + u.kick * 0.026 + u.drop_flash * 0.032);
-    fb_uv = rot2(u.dt_sec * (0.12 + u.mid * 0.24 + u.snare * 0.42) * (u.scene_a == 3u ? -1.0 : 1.0)) * (fb_uv * zoom) + 0.5;
+    uint fx_warp_rm = u.fx_flags & 0xFu;
+    bool heavy_spiral = (fx_warp_rm == 3u);
+    float zoom = 1.0 - (heavy_spiral ? (0.024 + u.kick * 0.036 + u.drop_flash * 0.042) : (0.008 + u.kick * 0.026 + u.drop_flash * 0.032));
+    float spin = heavy_spiral ? (0.65 + u.mid * 0.85 + u.snare * 0.90) : (0.12 + u.mid * 0.24 + u.snare * 0.42);
+    fb_uv = rot2(u.dt_sec * spin * (u.scene_a == 3u ? -1.0 : 1.0)) * (fb_uv * zoom) + 0.5;
     float3 prev_col = prev_hdr.sample(lin, fb_uv).rgb;
 
     float hit_energy = clamp(u.kick * 0.55 + u.snare * 0.30 + master_gate * 0.25, 0.0, 1.0);
-    float fb_decay = mix(0.60, 0.80, hit_energy);
-    float fb_amt = clamp(u.feedback * 0.44, 0.12, 0.38) * mix(0.32, 1.0, master_gate);
+    float fb_decay = heavy_spiral ? mix(0.76, 0.91, hit_energy) : mix(0.60, 0.80, hit_energy);
+    float fb_amt = heavy_spiral
+        ? clamp(0.62 + u.feedback * 0.20, 0.45, 0.78) * mix(0.45, 1.0, master_gate)
+        : clamp(u.feedback * 0.44, 0.12, 0.38) * mix(0.32, 1.0, master_gate);
     float3 blended = mix(current_col, prev_col * fb_decay, fb_amt) + current_col * 0.24;
 
     return float4(clamp(blended, 0.0, 2.4), 1.0);
@@ -647,11 +790,33 @@ fragment float4 composite_fs(
     constexpr sampler lin(address::clamp_to_edge, filter::linear);
 
     float2 uv = in.uv;
-    uint fx_mode = u.fx_flags & 0xFFu;
+    uint fx_warp   = (u.fx_flags >> 0u) & 0xFu;
+    uint fx_mirror = (u.fx_flags >> 4u) & 0xFu;
+    uint fx_tile   = (u.fx_flags >> 12u) & 0xFu;
+    uint fx_edge   = (u.fx_flags >> 20u) & 0x3u;
+    uint fx_strobe = (u.fx_flags >> 22u) & 0x3u;
 
-    // Live Post-FX Mode 1: Organic Liquid Underwater Ripple synced to bass & pulse
-    if (fx_mode == 1u) {
-        float amp = 0.005 + u.bass * 0.010 + u.kick * 0.008;
+    // Stackable FX 1: LED Wall Tile Repeat Grid (seamless mirrored 2x2 or 3x3!)
+    if (fx_tile > 0u) {
+        float tiles = (fx_tile == 1u) ? 2.0 : 3.0;
+        float2 t_uv = uv * tiles;
+        float2 cell = floor(t_uv);
+        float2 f = fract(t_uv);
+        if (fmod(cell.x, 2.0) > 0.5) f.x = 1.0 - f.x;
+        if (fmod(cell.y, 2.0) > 0.5) f.y = 1.0 - f.y;
+        uv = f;
+    }
+
+    // Stackable FX 2: Horizontal / Quad Club Symmetry Mirror
+    if (fx_mirror == 1u) {
+        uv.x = abs(uv.x - 0.5) * 2.0;
+    } else if (fx_mirror == 2u) {
+        uv = abs(uv - 0.5) * 2.0;
+    }
+
+    // Stackable FX 3: Liquid Underwater Bass Ripple (fx_warp == 1)
+    if (fx_warp == 1u) {
+        float amp = 0.005 + u.bass * 0.011 + u.kick * 0.009;
         uv.x += sin(uv.y * 18.0 + u.time_sec * 3.2) * amp;
         uv.y += cos(uv.x * 16.0 - u.time_sec * 2.7) * amp;
     }
@@ -659,20 +824,33 @@ fragment float4 composite_fs(
     float2 from_center = uv - 0.5;
     float dist = length(from_center);
 
-    // Live Post-FX Mode 2: Enhanced Tri-Axis Prism Split Refraction
-    float ca_mul = (fx_mode == 2u) ? 2.4 : 1.0;
+    // Stackable FX 4: Tri-Axis Prism Split Refraction (fx_warp == 2)
+    float ca_mul = (fx_warp == 2u) ? 2.6 : 1.0;
     float ca = (0.002 + u.chromatic * 0.014 + u.drop_flash * 0.018) * dist * ca_mul;
     float2 dir = (dist > 0.0001) ? (from_center / dist) : float2(0.0);
 
     float r = hdr.sample(lin, uv + dir * ca).r;
-    float g = hdr.sample(lin, uv + (fx_mode == 2u ? float2(-dir.y, dir.x) * ca * 0.5 : float2(0.0))).g;
+    float g = hdr.sample(lin, uv + (fx_warp == 2u ? float2(-dir.y, dir.x) * ca * 0.55 : float2(0.0))).g;
     float b = hdr.sample(lin, uv - dir * ca).b;
     float3 col = float3(r, g, b);
+
+    // Stackable FX 5: Sobel Neon Edge / Contour Sharpen (fx_edge == 1)
+    float2 texel = float2(1.0) / max(float2(u.width, u.height), float2(1.0));
+    if (fx_edge != 0u) {
+        float2 eoff = texel * 2.0;
+        float3 cL = hdr.sample(lin, uv - float2(eoff.x, 0.0)).rgb;
+        float3 cR = hdr.sample(lin, uv + float2(eoff.x, 0.0)).rgb;
+        float3 cU = hdr.sample(lin, uv - float2(0.0, eoff.y)).rgb;
+        float3 cD = hdr.sample(lin, uv + float2(0.0, eoff.y)).rgb;
+        float3 gx = cR - cL;
+        float3 gy = cD - cU;
+        float3 edge = sqrt(gx * gx + gy * gy) * (1.85 + u.high * 0.8 + u.snare * 0.9);
+        col = col * 0.35 + edge;
+    }
 
     // Bass-locked bloom: near zero on vocals/highs (keeping thin wireframe surgical),
     // swelling richly when kick drum & sub-bass hit!
     float low_bloom_drive = smoothstep(0.18, 0.85, max(u.kick, u.bass * 0.85 + u.drop_flash));
-    float2 texel = float2(1.0) / max(float2(u.width, u.height), float2(1.0));
     float bloom_rad = 3.0 + low_bloom_drive * 5.5;
     float3 bloom = float3(0.0);
     if (low_bloom_drive > 0.01) {
@@ -686,18 +864,23 @@ fragment float4 composite_fs(
     }
     col += palette(u.time_sec * 0.4, u) * u.drop_flash * 0.12 * (1.0 - dist * 0.6);
 
-    // Deep club vignette into pitch black edges
-    float vig = 1.0 - dist * dist * 0.72;
+    // Deep club vignette into pitch black edges (computed on screen UV so tile grid stays crisp)
+    float sdist = length(in.uv - 0.5);
+    float vig = 1.0 - sdist * sdist * 0.72;
     col *= clamp(vig, 0.15, 1.0);
 
-    // Deep darkroom exposure + ACES tonemap with rich black contrast (no hazy 1/2.2 midtone lift!)
+    // Deep darkroom exposure + ACES tonemap with rich black contrast
     col = aces_tonemap(col * 0.85);
     col = pow(col, float3(1.12));
 
-    // Live Post-FX Mode 3: Subtle Club Laser Scanline Crispness
-    if (fx_mode == 3u) {
-        float scan = 0.86 + 0.14 * sin(in.uv.y * u.height * 1.1 + u.time_sec * 12.0);
-        col *= scan;
+    // Stackable FX 6: Beat Strobe / Invert Punch (fx_strobe == 1 Strobe, 2 Invert)
+    if (fx_strobe == 1u) {
+        float strobe_hit = smoothstep(0.55, 0.98, max(u.kick, max(u.snare * 0.95, u.drop_flash)));
+        float gate = step(0.5, fract(u.time_sec * 16.0));
+        col += palette(u.time_sec * 0.5, u) * strobe_hit * gate * 0.42;
+    } else if (fx_strobe == 2u) {
+        float inv_hit = smoothstep(0.50, 0.95, max(u.snare, max(u.drop_flash, u.kick * 0.92)));
+        col = mix(col, 1.0 - col, inv_hit * 0.85);
     }
 
     col *= clamp(1.0 - u.blackout, 0.0, 1.0);
