@@ -29,7 +29,8 @@ typedef struct VjInput {
     float pointer_x;
     float pointer_y;
     float scroll_dy;
-    uint32_t flags; // bit 0=pointer, 1=rec, 2=kaleido, 3=fx, 4=color_spread
+    // bit 0=pointer, 1=rec, 2=kaleido, 3=fx, 4=color_spread, 5=prev_scene, 6=next_scene, 7=pad_connected
+    uint32_t flags;
 } VjInput;
 
 typedef struct VjFrame {
@@ -107,5 +108,10 @@ int32_t vj_rec_is_active(void);
 float vj_rec_elapsed_sec(void);
 void vj_rec_submit_texture(void *mtl_cmd_buf, void *mtl_src_texture);
 void vj_rec_stop(char *out_saved_path, uint32_t path_cap);
+
+// Internal native Bluetooth gamepad hooks (GameController.framework)
+void vj_gamepad_start(void);
+void vj_gamepad_poll(VjInput *io_input, float dt_sec, float *out_roll_rate, float *out_analog_blackout, char *out_name, uint32_t name_cap);
+void vj_gamepad_stop(void);
 
 #endif

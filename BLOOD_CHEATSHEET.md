@@ -112,21 +112,20 @@ pub fn main() -> u8 {
 
 ---
 
-## 5. Projects in This Repo
+## 5. Project Map
 
-1. **`hello-world/`** — Minimal Blood CLI starter (`blood run`).
-2. **`ui-showcase/` (Prism, `1.6 MB` binary)** — Pure-Blood native Metal `ui` + `ui.canvas` showcase (`./ui-showcase/prism`): 3 scenes (`Prism`, `Lissajous`, `Aurora`), Gouraud triangles, GPU `Drift`, spring cursor tracking & bursts.
-3. **`hyperflux/` (4K Metal VJ Engine, `220 KB` binary)** — Blood audio/autopilot engine + native 4-pass 4K Metal renderer + macOS CoreAudio System Audio Tap:
-   - `hyperflux/audio.blood` — Live System Audio Tap / Mic + 128 BPM Club Synth fallback + flux beat detector (`@budget(max_heap_allocs: 0)`).
-   - `hyperflux/autopilot.blood` — Perpetual Auto-VJ autopilot (4 cross-morphing 3D SDF worlds, 5 HDR palettes, camera flight, mouse steering, scroll intensity).
-   - `hyperflux/main.blood` — `VjNative` FFI loop + zero-alloc & live-audio unit tests.
-   - `hyperflux/native/vj_audio.m` — CoreAudio Process Tap + `AudioQueue` fallback + `vDSP` 512-pt FFT.
-   - `hyperflux/native/vj_metal.m` — 4K Metal host + clickable frosted-glass HUD + mouse/keyboard input.
-   - `hyperflux/native/vj_shaders.metal` — 16,384 GPU compute particles, 4 raymarched 3D worlds, ping-pong feedback, bloom, chromatic aberration, ACES tonemap.
-   - **Rebuild shaders + binary:**
-     ```sh
-     cd hyperflux/native && xxd -i vj_shaders.metal > vj_shaders_inc.h && cd ..
-     blood lint && blood test && blood build -o ./hyperflux
-     ./hyperflux
-     ```
-   - **Hotkeys:** `F` Fullscreen · `0` Auto-VJ · `1-4` Geometric Scenes (`Tunnel`/`Fractal`/`Lattice`/`Vortex`) · `5-8` Organic Scenes (`Jelly`/`Coral`/`Nebula`/`Mycelium`) · `P` 8 Palettes · `C` Color Count (`1-Tone`/`2-Tone`/`3-Tone`/`Rainbow`) · `K` Kaleido Mirror (`Off`/`4×`/`6×`/`8×`) · `E` FX (`Clean`/`Liquid`/`Prism`/`Laser`) · `M` Audio Mode · `Space`/Click Drop Blast · `R` Record MP4+System Audio (`hyperflux/recordings/`) · `H` Hide HUD · `B` Blackout · Mouse Steer · Scroll Intensity · `Esc`/`Q` Quit.
+- **`hyperflux/` (4K Metal VJ Engine, ~265 KB binary)** — Blood audio/autopilot engine + native 4-pass 4K Metal renderer + macOS CoreAudio System Audio Tap + Bluetooth/USB-C GameController:
+  - `hyperflux/audio.blood` — Live System Audio Tap / Mic + 128 BPM Club Synth fallback + 3-band percussion flux detector (`@budget(max_heap_allocs: 0)`).
+  - `hyperflux/autopilot.blood` — Perpetual Auto-VJ autopilot (8 cross-morphing 3D SDF worlds, 8 HDR palettes, 32-slice pulse history, mouse/controller steering, scroll intensity).
+  - `hyperflux/main.blood` — `VjNative` FFI loop + zero-alloc & live-audio unit tests.
+  - `hyperflux/native/vj_audio.m` — CoreAudio Process Tap + `AudioQueue` fallback + `vDSP` 1024-pt FFT.
+  - `hyperflux/native/vj_recorder.m` — Zero-copy `CVMetalTextureCache` + `AVAssetWriter` H.264/AAC `.mp4` clip recorder.
+  - `hyperflux/native/vj_gamepad.m` — macOS `GameController.framework` Bluetooth/USB-C gamepad support (Xbox/DualSense/Switch Pro/8BitDo).
+  - `hyperflux/native/vj_metal.m` — 4K Metal host + clickable frosted-glass HUD + mouse/keyboard/gamepad input.
+  - `hyperflux/native/vj_shaders.metal` — 16,384 GPU compute particles, 8 raymarched 3D worlds (4 geometric + 4 organic), traveling 3D pulse wave, ping-pong feedback, bass-gated bloom, chromatic aberration, ACES tonemap.
+  - **Rebuild shaders + binary:**
+    ```sh
+    cd hyperflux/native && xxd -i vj_shaders.metal > vj_shaders_inc.h && cd ..
+    blood lint && blood test && blood build -o ./hyperflux
+    ./hyperflux
+    ```

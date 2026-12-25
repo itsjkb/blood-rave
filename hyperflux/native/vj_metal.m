@@ -215,6 +215,11 @@ static struct {
     double lastHudUpdate;
     double savedToastUntil;
     char savedClipName[128];
+    BOOL padConnected;
+    char padName[64];
+    float padExtraRoll;
+    float padRollRate;
+    float padBlackout;
 
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
@@ -472,8 +477,13 @@ static void update_hud_text(const VjFrame *u) {
         set_btn_style(g_vj.recButton, @"[R] Rec", dimCol);
     } else {
         g_vj.perfLabel.textColor = [NSColor colorWithWhite:0.74 alpha:1.0];
-        g_vj.perfLabel.stringValue = [NSString stringWithFormat:@"%.0f FPS · %.0f\u00D7%.0f · %.0f BPM · %.1f\u00D7",
-                                      u->fps, u->width, u->height, bpm, u->intensity];
+        if (g_vj.padConnected) {
+            g_vj.perfLabel.stringValue = [NSString stringWithFormat:@"PAD · %.0f FPS · %.0f\u00D7%.0f · %.0f BPM · %.1f\u00D7",
+                                          u->fps, u->width, u->height, bpm, u->intensity];
+        } else {
+            g_vj.perfLabel.stringValue = [NSString stringWithFormat:@"%.0f FPS · %.0f\u00D7%.0f · %.0f BPM · %.1f\u00D7",
+                                          u->fps, u->width, u->height, bpm, u->intensity];
+        }
         set_btn_style(g_vj.recButton, @"[R] Rec", dimCol);
     }
 }
@@ -654,6 +664,7 @@ int32_t vj_open_window(uint32_t w, uint32_t h, uint32_t fullscreen) {
         g_vj.lastHudUpdate = 0.0;
         g_vj.smoothFps = 60.0f;
         g_vj.ready = YES;
+        vj_gamepad_start();
         return 0;
     }
 }
@@ -707,6 +718,15 @@ int32_t vj_poll_events(VjInput *out) {
         cur.pointer_y = g_vj.view.pointerY;
         if (g_vj.view.pointerInside) cur.flags |= 1u;
 
+        // Poll Bluetooth Game Controller (GameController.framework)
+        float padRollRate = 0.0f;
+        float padBlackout = 0.0f;
+        vj_gamepad_poll(&cur, (float)dt, &padRollRate, &padBlackout, g_vj.padName, sizeof(g_vj.padName));
+        g_vj.padConnected = ((cur.flags & 128u) != 0u);
+        g_vj.padRollRate = padRollRate;
+        g_vj.padExtraRoll += padRollRate * (float)dt;
+        g_vj.padBlackout = padBlackout;
+
         // Handle [R] Record MP4 + System Audio toggle right on the native side
         if ((cur.flags & 2u) != 0u) {
             if (vj_rec_is_active()) {
@@ -739,6 +759,10 @@ int32_t vj_render_frame(const VjFrame *frame) {
         VjFrame u = *frame;
         u.width = (float)w;
         u.height = (float)h;
+        u.cam_roll += g_vj.padExtraRoll;
+        if (g_vj.padBlackout > u.blackout) {
+            u.blackout = g_vj.padBlackout;
+        }
         update_hud_text(&u);
 
         uint32_t prevIdx = g_vj.hdrIdx;
@@ -825,6 +849,7 @@ int32_t vj_render_frame(const VjFrame *frame) {
 
 void vj_close_window(void) {
     @autoreleasepool {
+        vj_gamepad_stop();
         if (vj_rec_is_active()) {
             vj_rec_stop(NULL, 0);
         }

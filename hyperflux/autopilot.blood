@@ -199,6 +199,18 @@ pub fn PerpetualVj.apply_input(mut vj: PerpetualVj, inp: VjInput, mut audio: Aud
         vj.auto_vj = false
         begin_scene_morph(mut vj, (inp.scene_key - 1i32).to_u32())
     }
+    if (inp.flags & 32u32) != 0u32 {
+        // Gamepad L1: previous 3D scene
+        vj.auto_vj = false
+        let base = if vj.scene_morphing { vj.scene_b } else { vj.scene_a }
+        begin_scene_morph(mut vj, (base + SCENE_COUNT - 1u32) % SCENE_COUNT)
+    }
+    if (inp.flags & 64u32) != 0u32 {
+        // Gamepad R1: next 3D scene
+        vj.auto_vj = false
+        let base = if vj.scene_morphing { vj.scene_b } else { vj.scene_a }
+        begin_scene_morph(mut vj, (base + 1u32) % SCENE_COUNT)
+    }
     if inp.palette_next != 0u32 {
         let base = if vj.palette_morphing { vj.palette_b } else { vj.palette_a }
         begin_palette_morph(mut vj, (base + 1u32) % PALETTE_COUNT, 2.5)
