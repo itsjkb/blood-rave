@@ -120,7 +120,7 @@ pub fn main() -> u8 {
   - `hyperflux/main.blood` — `VjNative` FFI loop + zero-alloc & live-audio unit tests.
   - `hyperflux/native/vj_audio.m` — CoreAudio Process Tap + `AudioQueue` fallback + `vDSP` 1024-pt FFT.
   - `hyperflux/native/vj_recorder.m` — Zero-copy `CVMetalTextureCache` + `AVAssetWriter` H.264/AAC `.mp4` clip recorder.
-  - `hyperflux/native/vj_gamepad.m` — macOS `GameController.framework` Bluetooth/USB-C gamepad support (Xbox/DualSense/Switch Pro/8BitDo).
+  - `hyperflux/native/vj_gamepad.m` — macOS `GameController.framework` Bluetooth/USB-C gamepad support (Xbox/DualSense/Switch Pro/8BitDo; no record binding on controller).
   - `hyperflux/native/vj_metal.m` — 4K Metal host + clickable frosted-glass HUD + mouse/keyboard/gamepad input.
   - `hyperflux/native/vj_shaders.metal` — 16,384 GPU compute particles, 8 raymarched 3D worlds (4 geometric + 4 organic), traveling 3D pulse wave, ping-pong feedback, bass-gated bloom, chromatic aberration, ACES tonemap.
   - **Rebuild shaders + binary:**

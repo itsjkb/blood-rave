@@ -25,7 +25,6 @@ static struct {
     BOOL prevDpadLR;
     BOOL prevDpadUD;
     BOOL prevMenu;
-    BOOL prevRec;
     BOOL prevR2Fire;
     BOOL started;
 } g_pad;
@@ -179,18 +178,10 @@ void vj_gamepad_poll(
         g_pad.prevDpadLR = dpadLR;
         g_pad.prevDpadUD = dpadUD;
 
-        // --- Menu / Options = Toggle HUD, Options/View or L3 = Toggle Record MP4 ---
+        // --- Menu / Options = Toggle HUD (recording is keyboard R / HUD click only) ---
         BOOL menuBtn = gp.buttonMenu.isPressed;
         if (menuBtn && !g_pad.prevMenu) io_input->toggle_hud = 1;
         g_pad.prevMenu = menuBtn;
-
-        BOOL recBtn = NO;
-        if (@available(macOS 10.15, *)) {
-            if (gp.buttonOptions && gp.buttonOptions.isPressed) recBtn = YES;
-        }
-        if (gp.leftThumbstickButton && gp.leftThumbstickButton.isPressed) recBtn = YES;
-        if (recBtn && !g_pad.prevRec) io_input->flags |= 2u; // toggle_record
-        g_pad.prevRec = recBtn;
     }
 }
 

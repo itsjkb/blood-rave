@@ -45,7 +45,8 @@
 | **Y / Triangle** | Resume Perpetual Auto-VJ |
 | **D-Pad L/R · U/D** | Cycle Kaleido Mirror · Cycle Post-FX |
 | **Menu / Options** | Toggle HUD |
-| **View / Share** or **L3** | Start / Stop `.mp4` recording |
+
+*(Recording `.mp4` clips is keyboard `R` / HUD button only so you never trigger clips accidentally on a controller.)*
 
 ## Build & Run
 
