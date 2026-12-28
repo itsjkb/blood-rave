@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.1.0] — 2026-12-28
+
+### Added
+
+- Tap Space, click the stage, or tap Xbox A for a drop. Hold for up to four beats and release for a stronger hit.
+- Each mood has its own impact across all twelve worlds, followed by a smaller echo on the next beat.
+
+### Changed
+
+- A forward camera push, expanding geometry, bloom and particle streaks replace the expanding ring.
+- Manual drops keep the current palette. Automatic drops pause while you charge.
+
 ## [2.0.0] — 2026-12-28
 
 ### Breaking changes
@@ -26,5 +38,6 @@
 - Kept quiet music visible and improved recovery from stalled audio and controller reconnections.
 - Smoothed camera recentering and rapid world changes. Kept pending audio and video frames through recording shutdown.
 
+[2.1.0]: https://github.com/itsjkb/blood-rave/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/itsjkb/blood-rave/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/itsjkb/blood-rave/tree/v1.0.0

@@ -41,7 +41,7 @@ In `package.blood`:
 ```blood
 Package {
     name: "bloodrave"
-    version: "2.0.0"
+    version: "2.1.0"
     entry: "bloodrave.main"
     ffi: .Some { value: Ffi {
         symbols: ["vj_*"]
