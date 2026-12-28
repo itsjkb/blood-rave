@@ -1,6 +1,10 @@
 // Native Hardware-Accelerated MP4 (H.264 VideoToolbox + 256kbps AAC System Audio) Recorder.
 // Captures clean Metal GPU frames via CVMetalTextureCache (zero-copy IOSurface blit) and
 // muxes live CoreAudio System Audio Tap PCM in real time into hyperflux/recordings/*.mp4.
+//
+// Each recording owns an immutable VjRecSession object captured strongly by every queued
+// audio, GPU-completion, and finalize block, so vj_rec_stop() never clears objects out
+// from under in-flight work (N3).
 
 #include "vj_abi.h"
 
@@ -10,43 +14,136 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#include <os/lock.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 
-static struct {
-    AVAssetWriter *writer;
-    AVAssetWriterInput *videoInput;
-    AVAssetWriterInputPixelBufferAdaptor *adaptor;
-    AVAssetWriterInput *audioInput;
-    CVMetalTextureCacheRef texCache;
-    dispatch_queue_t writeQueue;
-    NSString *outputPath;
+@interface VjRecSession : NSObject {
+@public
+    _Atomic uint32_t accepting;
+    _Atomic uint64_t videoFramesSubmitted;
+    _Atomic uint64_t videoFramesWritten;
+    _Atomic uint64_t videoFramesDropped;
+    _Atomic uint64_t audioBuffersWritten;
+    _Atomic uint64_t allocFailures;
+    _Atomic uint64_t discardedAfterStop;
+    _Atomic int32_t writerFailed;
+}
+@property (nonatomic, strong) AVAssetWriter *writer;
+@property (nonatomic, strong) AVAssetWriterInput *videoInput;
+@property (nonatomic, strong) AVAssetWriterInputPixelBufferAdaptor *adaptor;
+@property (nonatomic, strong) AVAssetWriterInput *audioInput;
+@property (nonatomic, assign) CVMetalTextureCacheRef texCache;
+@property (nonatomic, strong) dispatch_group_t inflightGroup;
+@property (nonatomic, copy) NSString *outputPath;
+@property (nonatomic, copy) NSString *baseName;
+@property (nonatomic, assign) uint32_t width;
+@property (nonatomic, assign) uint32_t height;
+@property (nonatomic, assign) double startHostTime;
+@property (nonatomic, assign) int64_t lastVideoPtsUs;
+@property (nonatomic, assign) int64_t lastAudioPtsUs;
+@property (nonatomic, assign) double audioSampleRate;
+@property (nonatomic, assign) BOOL sessionStarted;
+@end
 
-    uint32_t width;
-    uint32_t height;
-    double startHostTime;
-    int64_t lastVideoPtsUs;
-    int64_t audioSampleOffset;
-    double audioSampleRate;
-    BOOL sessionStarted;
+@implementation VjRecSession
+- (void)dealloc {
+    if (_texCache) {
+        CVMetalTextureCacheFlush(_texCache, 0);
+        CFRelease(_texCache);
+        _texCache = NULL;
+    }
+}
+@end
+
+static struct {
+    os_unfair_lock stateLock;
+    VjRecSession *currentSession;
+    VjRecSession *lastSession;
+    dispatch_queue_t writeQueue;
+    dispatch_group_t finalizeGroup;
+
     _Atomic uint32_t active;
-} g_rec;
+    _Atomic uint32_t finalizing;
+
+    os_unfair_lock outcomeLock;
+    int32_t outcomeState;
+    uint64_t outcomeSeq;
+    char outcomeName[128];
+} g_rec = {
+    .stateLock = OS_UNFAIR_LOCK_INIT,
+    .outcomeLock = OS_UNFAIR_LOCK_INIT,
+};
+
+static void vj_rec_set_outcome(int32_t state, const char *baseName) {
+    os_unfair_lock_lock(&g_rec.outcomeLock);
+    g_rec.outcomeState = state;
+    g_rec.outcomeSeq++;
+    if (baseName) {
+        snprintf(g_rec.outcomeName, sizeof(g_rec.outcomeName), "%s", baseName);
+    } else if (state == VJ_REC_OUTCOME_NONE) {
+        g_rec.outcomeName[0] = '\0';
+    }
+    os_unfair_lock_unlock(&g_rec.outcomeLock);
+}
+
+static VjRecSession *vj_rec_get_current_session(void) {
+    os_unfair_lock_lock(&g_rec.stateLock);
+    VjRecSession *s = g_rec.currentSession;
+    os_unfair_lock_unlock(&g_rec.stateLock);
+    return s;
+}
+
+static VjRecSession *vj_rec_get_stats_session(void) {
+    os_unfair_lock_lock(&g_rec.stateLock);
+    VjRecSession *s = g_rec.currentSession ? g_rec.currentSession : g_rec.lastSession;
+    os_unfair_lock_unlock(&g_rec.stateLock);
+    return s;
+}
 
 static void append_audio_samples(const float *mono, uint32_t count, double sample_rate) {
-    if (!atomic_load_explicit(&g_rec.active, memory_order_acquire) || !mono || count == 0) {
-        return;
+    if (!mono || count == 0) return;
+
+    // Serialize admission with vj_rec_stop() under stateLock so stop cannot detach
+    // and notify an empty inflightGroup before we enter it.
+    VjRecSession *sess = nil;
+    dispatch_queue_t wq = nil;
+    dispatch_group_t grp = nil;
+    os_unfair_lock_lock(&g_rec.stateLock);
+    VjRecSession *cur = g_rec.currentSession;
+    if (cur && g_rec.writeQueue && cur.inflightGroup &&
+        atomic_load_explicit(&cur->accepting, memory_order_acquire)) {
+        sess = cur;
+        wq = g_rec.writeQueue;
+        grp = cur.inflightGroup;
+        dispatch_group_enter(grp);
     }
-    // Copy samples into an NSData so the real-time CoreAudio callback never blocks on AVAssetWriter.
+    os_unfair_lock_unlock(&g_rec.stateLock);
+    if (!sess) return;
+
+    // Capture host timestamp and copy PCM outside the lock.
+    double cbHostTime = CACurrentMediaTime();
     NSData *pcmCopy = [NSData dataWithBytes:mono length:(NSUInteger)count * sizeof(float)];
     double sr = sample_rate > 1000.0 ? sample_rate : 48000.0;
 
-    dispatch_async(g_rec.writeQueue, ^{
-        if (!atomic_load_explicit(&g_rec.active, memory_order_acquire)) return;
-        if (!g_rec.writer || g_rec.writer.status != AVAssetWriterStatusWriting) return;
-        if (!g_rec.sessionStarted || !g_rec.audioInput || !g_rec.audioInput.readyForMoreMediaData) return;
+    dispatch_async(wq, ^{
+        AVAssetWriter *writer = sess.writer;
+        AVAssetWriterInput *audioInput = sess.audioInput;
+        if (!writer || writer.status != AVAssetWriterStatusWriting) {
+            if (writer && writer.status == AVAssetWriterStatusFailed) {
+                atomic_store_explicit(&sess->writerFailed, 1, memory_order_release);
+            }
+            dispatch_group_leave(grp);
+            return;
+        }
+        if (!sess.sessionStarted || !audioInput || !audioInput.readyForMoreMediaData) {
+            dispatch_group_leave(grp);
+            return;
+        }
 
         AudioStreamBasicDescription asbd;
         memset(&asbd, 0, sizeof(asbd));
@@ -61,6 +158,7 @@ static void append_audio_samples(const float *mono, uint32_t count, double sampl
 
         CMFormatDescriptionRef fmtDesc = NULL;
         if (CMAudioFormatDescriptionCreate(kCFAllocatorDefault, &asbd, 0, NULL, 0, NULL, NULL, &fmtDesc) != noErr || !fmtDesc) {
+            dispatch_group_leave(grp);
             return;
         }
 
@@ -69,39 +167,55 @@ static void append_audio_samples(const float *mono, uint32_t count, double sampl
         if (CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault, NULL, dataLen, kCFAllocatorDefault,
                                                NULL, 0, dataLen, 0, &blockBuf) != noErr || !blockBuf) {
             CFRelease(fmtDesc);
+            dispatch_group_leave(grp);
             return;
         }
         CMBlockBufferReplaceDataBytes(pcmCopy.bytes, blockBuf, 0, dataLen);
 
-        double now = CACurrentMediaTime();
-        int64_t ptsUs = (int64_t)((now - g_rec.startHostTime) * 1000000.0);
-        if (ptsUs < 0) ptsUs = 0;
+        int64_t hostPtsUs = (int64_t)((cbHostTime - sess.startHostTime) * 1000000.0);
+        if (hostPtsUs < 0) hostPtsUs = 0;
+        int64_t ptsUs = hostPtsUs;
+        if (sess.lastAudioPtsUs >= 0) {
+            int64_t expectedUs = sess.lastAudioPtsUs;
+            if (llabs(hostPtsUs - expectedUs) <= 40000) {
+                ptsUs = expectedUs;
+            }
+        }
+        int64_t durUs = (int64_t)llround(((double)count / sr) * 1000000.0);
+        sess.lastAudioPtsUs = ptsUs + (durUs > 0 ? durUs : 1);
         CMTime pts = CMTimeMake(ptsUs, 1000000);
 
         CMSampleBufferRef sampleBuf = NULL;
         if (CMAudioSampleBufferCreateReadyWithPacketDescriptions(
                 kCFAllocatorDefault, blockBuf, fmtDesc, (CMItemCount)count, pts, NULL, &sampleBuf) == noErr && sampleBuf) {
-            [g_rec.audioInput appendSampleBuffer:sampleBuf];
+            if ([audioInput appendSampleBuffer:sampleBuf]) {
+                atomic_fetch_add_explicit(&sess->audioBuffersWritten, 1u, memory_order_relaxed);
+            } else if (writer.status == AVAssetWriterStatusFailed) {
+                atomic_store_explicit(&sess->writerFailed, 1, memory_order_release);
+            }
             CFRelease(sampleBuf);
         }
         CFRelease(blockBuf);
         CFRelease(fmtDesc);
+        dispatch_group_leave(grp);
     });
 }
 
 int32_t vj_rec_start(void *mtl_device, uint32_t width, uint32_t height, char *out_path, uint32_t path_cap) {
-    if (atomic_load(&g_rec.active)) {
+    if (atomic_load_explicit(&g_rec.active, memory_order_acquire)) {
         return 0;
+    }
+    if (atomic_load_explicit(&g_rec.finalizing, memory_order_acquire)) {
+        fprintf(stderr, "hyperflux: previous recording still finalizing; retry start shortly\n");
+        return -6;
     }
     @autoreleasepool {
         id<MTLDevice> dev = (__bridge id<MTLDevice>)mtl_device;
         if (!dev || width < 64 || height < 64) return -1;
 
-        // Round dimensions to even integers for H.264 compatibility.
         uint32_t encW = width & ~1u;
         uint32_t encH = height & ~1u;
 
-        // Ensure ./recordings directory exists (relative to workspace or ~/Movies/Hyperflux)
         NSString *dir = [[NSFileManager defaultManager].currentDirectoryPath stringByAppendingPathComponent:@"recordings"];
         NSError *err = nil;
         [[NSFileManager defaultManager] createDirectoryAtPath:dir
@@ -117,6 +231,7 @@ int32_t vj_rec_start(void *mtl_device, uint32_t width, uint32_t height, char *ou
                  tmBuf.tm_year + 1900, tmBuf.tm_mon + 1, tmBuf.tm_mday,
                  tmBuf.tm_hour, tmBuf.tm_min, tmBuf.tm_sec);
         NSString *fullPath = [dir stringByAppendingPathComponent:[NSString stringWithUTF8String:fname]];
+        NSString *baseName = [NSString stringWithUTF8String:fname];
         NSURL *fileURL = [NSURL fileURLWithPath:fullPath];
         [[NSFileManager defaultManager] removeItemAtURL:fileURL error:nil];
 
@@ -127,7 +242,6 @@ int32_t vj_rec_start(void *mtl_device, uint32_t width, uint32_t height, char *ou
             return -2;
         }
 
-        // High-bitrate hardware H.264 suitable for crisp 4K / 1440p nightclub visuals
         double pixels = (double)encW * (double)encH;
         NSInteger bitrate = (pixels > 4000000.0) ? 38000000 : 20000000;
         NSDictionary *videoSettings = @{
@@ -187,25 +301,37 @@ int32_t vj_rec_start(void *mtl_device, uint32_t width, uint32_t height, char *ou
             return -5;
         }
 
+        VjRecSession *sess = [[VjRecSession alloc] init];
+        sess.writer = writer;
+        sess.videoInput = vIn;
+        sess.adaptor = adaptor;
+        sess.audioInput = aIn;
+        sess.texCache = cache;
+        sess.inflightGroup = dispatch_group_create();
+        sess.outputPath = fullPath;
+        sess.baseName = baseName;
+        sess.width = encW;
+        sess.height = encH;
+        sess.startHostTime = CACurrentMediaTime();
+        sess.lastVideoPtsUs = -1;
+        sess.lastAudioPtsUs = -1;
+        sess.audioSampleRate = sr;
+        sess.sessionStarted = NO;
+        atomic_store_explicit(&sess->accepting, 1u, memory_order_release);
+
+        os_unfair_lock_lock(&g_rec.stateLock);
         if (!g_rec.writeQueue) {
             g_rec.writeQueue = dispatch_queue_create("com.hyperflux.recorder", DISPATCH_QUEUE_SERIAL);
         }
-
-        g_rec.writer = writer;
-        g_rec.videoInput = vIn;
-        g_rec.adaptor = adaptor;
-        g_rec.audioInput = aIn;
-        g_rec.texCache = cache;
-        g_rec.outputPath = fullPath;
-        g_rec.width = encW;
-        g_rec.height = encH;
-        g_rec.startHostTime = CACurrentMediaTime();
-        g_rec.lastVideoPtsUs = -1;
-        g_rec.audioSampleOffset = 0;
-        g_rec.audioSampleRate = sr;
-        g_rec.sessionStarted = NO;
+        if (!g_rec.finalizeGroup) {
+            g_rec.finalizeGroup = dispatch_group_create();
+        }
+        g_rec.currentSession = sess;
+        g_rec.lastSession = sess;
+        os_unfair_lock_unlock(&g_rec.stateLock);
 
         atomic_store_explicit(&g_rec.active, 1u, memory_order_release);
+        vj_rec_set_outcome(VJ_REC_OUTCOME_NONE, "");
         vj_audio_set_record_cb(append_audio_samples);
 
         if (out_path && path_cap > 0) {
@@ -222,36 +348,51 @@ int32_t vj_rec_is_active(void) {
 }
 
 float vj_rec_elapsed_sec(void) {
-    if (!atomic_load_explicit(&g_rec.active, memory_order_acquire)) return 0.0f;
-    double dt = CACurrentMediaTime() - g_rec.startHostTime;
+    VjRecSession *sess = vj_rec_get_current_session();
+    if (!sess || !atomic_load_explicit(&sess->accepting, memory_order_acquire)) return 0.0f;
+    double dt = CACurrentMediaTime() - sess.startHostTime;
     return dt > 0.0 ? (float)dt : 0.0f;
 }
 
 void vj_rec_submit_texture(void *mtl_cmd_buf, void *mtl_src_texture) {
-    if (!atomic_load_explicit(&g_rec.active, memory_order_acquire)) return;
+    VjRecSession *sess = vj_rec_get_current_session();
+    if (!sess || !atomic_load_explicit(&sess->accepting, memory_order_acquire)) return;
     @autoreleasepool {
         id<MTLCommandBuffer> cb = (__bridge id<MTLCommandBuffer>)mtl_cmd_buf;
         id<MTLTexture> src = (__bridge id<MTLTexture>)mtl_src_texture;
-        if (!cb || !src || !g_rec.adaptor || !g_rec.adaptor.pixelBufferPool) return;
-        if (!g_rec.videoInput.readyForMoreMediaData) return;
+        if (!cb || !src) return;
+        atomic_fetch_add_explicit(&sess->videoFramesSubmitted, 1u, memory_order_relaxed);
+        if (!sess.adaptor || !sess.adaptor.pixelBufferPool) {
+            atomic_fetch_add_explicit(&sess->allocFailures, 1u, memory_order_relaxed);
+            atomic_fetch_add_explicit(&sess->videoFramesDropped, 1u, memory_order_relaxed);
+            return;
+        }
+        if (!sess.videoInput.readyForMoreMediaData) {
+            atomic_fetch_add_explicit(&sess->videoFramesDropped, 1u, memory_order_relaxed);
+            return;
+        }
 
         CVPixelBufferRef pb = NULL;
-        if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, g_rec.adaptor.pixelBufferPool, &pb) != kCVReturnSuccess || !pb) {
+        if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, sess.adaptor.pixelBufferPool, &pb) != kCVReturnSuccess || !pb) {
+            atomic_fetch_add_explicit(&sess->allocFailures, 1u, memory_order_relaxed);
+            atomic_fetch_add_explicit(&sess->videoFramesDropped, 1u, memory_order_relaxed);
             return;
         }
 
         CVMetalTextureRef cvTex = NULL;
         CVReturn cvRet = CVMetalTextureCacheCreateTextureFromImage(
-            kCFAllocatorDefault, g_rec.texCache, pb, NULL,
-            MTLPixelFormatBGRA8Unorm, g_rec.width, g_rec.height, 0, &cvTex);
+            kCFAllocatorDefault, sess.texCache, pb, NULL,
+            MTLPixelFormatBGRA8Unorm, sess.width, sess.height, 0, &cvTex);
         if (cvRet != kCVReturnSuccess || !cvTex) {
             CVPixelBufferRelease(pb);
+            atomic_fetch_add_explicit(&sess->allocFailures, 1u, memory_order_relaxed);
+            atomic_fetch_add_explicit(&sess->videoFramesDropped, 1u, memory_order_relaxed);
             return;
         }
 
         id<MTLTexture> dst = CVMetalTextureGetTexture(cvTex);
-        uint32_t copyW = (uint32_t)src.width < g_rec.width ? (uint32_t)src.width : g_rec.width;
-        uint32_t copyH = (uint32_t)src.height < g_rec.height ? (uint32_t)src.height : g_rec.height;
+        uint32_t copyW = (uint32_t)src.width < sess.width ? (uint32_t)src.width : sess.width;
+        uint32_t copyH = (uint32_t)src.height < sess.height ? (uint32_t)src.height : sess.height;
 
         id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
         [blit copyFromTexture:src
@@ -266,28 +407,48 @@ void vj_rec_submit_texture(void *mtl_cmd_buf, void *mtl_src_texture) {
         [blit endEncoding];
 
         double now = CACurrentMediaTime();
-        int64_t ptsUs = (int64_t)((now - g_rec.startHostTime) * 1000000.0);
-        if (ptsUs <= g_rec.lastVideoPtsUs) {
-            ptsUs = g_rec.lastVideoPtsUs + 1000;
+        int64_t ptsUs = (int64_t)((now - sess.startHostTime) * 1000000.0);
+        if (ptsUs <= sess.lastVideoPtsUs) {
+            ptsUs = sess.lastVideoPtsUs + 1000;
         }
-        g_rec.lastVideoPtsUs = ptsUs;
+        sess.lastVideoPtsUs = ptsUs;
 
+        dispatch_queue_t wq = g_rec.writeQueue;
+        dispatch_group_enter(sess.inflightGroup);
         [cb addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull completed) {
-            (void)completed;
-            dispatch_async(g_rec.writeQueue, ^{
-                if (atomic_load_explicit(&g_rec.active, memory_order_acquire) &&
-                    g_rec.writer && g_rec.writer.status == AVAssetWriterStatusWriting) {
+            BOOL cbFailed = (completed.status == MTLCommandBufferStatusError);
+            dispatch_async(wq, ^{
+                // Every accepted submission drains through the serial writer queue before
+                // finishWriting runs via dispatch_group_notify(sess.inflightGroup, wq, ...).
+                if (cbFailed) {
+                    atomic_fetch_add_explicit(&sess->videoFramesDropped, 1u, memory_order_relaxed);
+                } else if (sess.writer && sess.writer.status == AVAssetWriterStatusWriting) {
                     CMTime pts = CMTimeMake(ptsUs, 1000000);
-                    if (!g_rec.sessionStarted) {
-                        [g_rec.writer startSessionAtSourceTime:pts];
-                        g_rec.sessionStarted = YES;
+                    if (!sess.sessionStarted) {
+                        [sess.writer startSessionAtSourceTime:pts];
+                        sess.sessionStarted = YES;
                     }
-                    if (g_rec.videoInput.readyForMoreMediaData) {
-                        [g_rec.adaptor appendPixelBuffer:pb withPresentationTime:pts];
+                    if (sess.videoInput.readyForMoreMediaData) {
+                        if ([sess.adaptor appendPixelBuffer:pb withPresentationTime:pts]) {
+                            atomic_fetch_add_explicit(&sess->videoFramesWritten, 1u, memory_order_relaxed);
+                        } else {
+                            atomic_fetch_add_explicit(&sess->videoFramesDropped, 1u, memory_order_relaxed);
+                            if (sess.writer.status == AVAssetWriterStatusFailed) {
+                                atomic_store_explicit(&sess->writerFailed, 1, memory_order_release);
+                            }
+                        }
+                    } else {
+                        atomic_fetch_add_explicit(&sess->videoFramesDropped, 1u, memory_order_relaxed);
+                    }
+                } else {
+                    atomic_fetch_add_explicit(&sess->discardedAfterStop, 1u, memory_order_relaxed);
+                    if (sess.writer && sess.writer.status == AVAssetWriterStatusFailed) {
+                        atomic_store_explicit(&sess->writerFailed, 1, memory_order_release);
                     }
                 }
                 CFRelease(cvTex);
                 CVPixelBufferRelease(pb);
+                dispatch_group_leave(sess.inflightGroup);
             });
         }];
     }
@@ -299,44 +460,111 @@ void vj_rec_stop(char *out_saved_path, uint32_t path_cap) {
     }
     vj_audio_set_record_cb(NULL);
 
-    NSString *savedPath = g_rec.outputPath;
-    if (out_saved_path && path_cap > 0 && savedPath) {
-        snprintf(out_saved_path, path_cap, "%s", savedPath.UTF8String);
+    os_unfair_lock_lock(&g_rec.stateLock);
+    VjRecSession *sess = g_rec.currentSession;
+    if (sess) {
+        // Flip accepting=0 under stateLock BEFORE detaching currentSession so audio admission
+        // either enters inflightGroup before we notify or observes no active session.
+        atomic_store_explicit(&sess->accepting, 0u, memory_order_release);
+    }
+    g_rec.currentSession = nil;
+    dispatch_queue_t wq = g_rec.writeQueue;
+    dispatch_group_t grp = g_rec.finalizeGroup;
+    os_unfair_lock_unlock(&g_rec.stateLock);
+
+    if (!sess) return;
+
+    if (out_saved_path && path_cap > 0 && sess.outputPath) {
+        snprintf(out_saved_path, path_cap, "%s", sess.outputPath.UTF8String);
     }
 
-    AVAssetWriter *writer = g_rec.writer;
-    AVAssetWriterInput *vIn = g_rec.videoInput;
-    AVAssetWriterInput *aIn = g_rec.audioInput;
-    CVMetalTextureCacheRef cache = g_rec.texCache;
+    if (!wq || !grp || !sess.inflightGroup) {
+        atomic_store_explicit(&sess->writerFailed, 1, memory_order_release);
+        vj_rec_set_outcome(VJ_REC_OUTCOME_FAILED, sess.baseName.UTF8String);
+        return;
+    }
 
-    dispatch_sync(g_rec.writeQueue, ^{
+    atomic_store_explicit(&g_rec.finalizing, 1u, memory_order_release);
+    vj_rec_set_outcome(VJ_REC_OUTCOME_SAVING, sess.baseName.UTF8String);
+
+    dispatch_group_enter(grp);
+    dispatch_group_notify(sess.inflightGroup, wq, ^{
+        int32_t finalState = VJ_REC_OUTCOME_FAILED;
+        AVAssetWriter *writer = sess.writer;
         if (writer && writer.status == AVAssetWriterStatusWriting) {
-            if (!g_rec.sessionStarted) {
+            if (!sess.sessionStarted) {
                 [writer startSessionAtSourceTime:kCMTimeZero];
+                sess.sessionStarted = YES;
             }
-            [vIn markAsFinished];
-            [aIn markAsFinished];
+            [sess.videoInput markAsFinished];
+            [sess.audioInput markAsFinished];
             dispatch_semaphore_t sem = dispatch_semaphore_create(0);
             [writer finishWritingWithCompletionHandler:^{
                 dispatch_semaphore_signal(sem);
             }];
-            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)));
-            if (writer.status == AVAssetWriterStatusCompleted) {
-                fprintf(stderr, "hyperflux: Clip saved -> %s\n", savedPath ? savedPath.UTF8String : "clip.mp4");
+            long waitRc = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC)));
+            if (waitRc == 0 && writer.status == AVAssetWriterStatusCompleted) {
+                finalState = VJ_REC_OUTCOME_SAVED;
+                fprintf(stderr,
+                        "hyperflux: Clip saved -> %s (submitted=%llu video=%llu dropped=%llu alloc_fail=%llu discarded=%llu audio_bufs=%llu)\n",
+                        sess.outputPath ? sess.outputPath.UTF8String : "clip.mp4",
+                        (unsigned long long)atomic_load_explicit(&sess->videoFramesSubmitted, memory_order_relaxed),
+                        (unsigned long long)atomic_load_explicit(&sess->videoFramesWritten, memory_order_relaxed),
+                        (unsigned long long)atomic_load_explicit(&sess->videoFramesDropped, memory_order_relaxed),
+                        (unsigned long long)atomic_load_explicit(&sess->allocFailures, memory_order_relaxed),
+                        (unsigned long long)atomic_load_explicit(&sess->discardedAfterStop, memory_order_relaxed),
+                        (unsigned long long)atomic_load_explicit(&sess->audioBuffersWritten, memory_order_relaxed));
             } else {
+                atomic_store_explicit(&sess->writerFailed, 1, memory_order_release);
                 fprintf(stderr, "hyperflux: Recording finalize error: %s\n",
-                        writer.error ? writer.error.localizedDescription.UTF8String : "unknown");
+                        (waitRc != 0) ? "timeout" :
+                        (writer.error ? writer.error.localizedDescription.UTF8String : "unknown"));
             }
+        } else {
+            atomic_store_explicit(&sess->writerFailed, 1, memory_order_release);
         }
-        if (cache) {
-            CVMetalTextureCacheFlush(cache, 0);
-            CFRelease(cache);
-        }
-        g_rec.writer = nil;
-        g_rec.videoInput = nil;
-        g_rec.adaptor = nil;
-        g_rec.audioInput = nil;
-        g_rec.texCache = NULL;
-        g_rec.sessionStarted = NO;
+        vj_rec_set_outcome(finalState, sess.baseName.UTF8String);
+        atomic_store_explicit(&g_rec.finalizing, 0u, memory_order_release);
+        dispatch_group_leave(grp);
     });
+}
+
+void vj_rec_wait_finalize(void) {
+    os_unfair_lock_lock(&g_rec.stateLock);
+    dispatch_group_t grp = g_rec.finalizeGroup;
+    os_unfair_lock_unlock(&g_rec.stateLock);
+    if (grp) {
+        dispatch_group_wait(grp, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)));
+    }
+}
+
+void vj_rec_get_stats(uint64_t *out_written, uint64_t *out_dropped, uint64_t *out_audio, int32_t *out_failed, int32_t *out_finalizing) {
+    VjRecSession *sess = vj_rec_get_stats_session();
+    if (out_written) *out_written = sess ? atomic_load_explicit(&sess->videoFramesWritten, memory_order_relaxed) : 0u;
+    if (out_dropped) *out_dropped = sess ? atomic_load_explicit(&sess->videoFramesDropped, memory_order_relaxed) : 0u;
+    if (out_audio) *out_audio = sess ? atomic_load_explicit(&sess->audioBuffersWritten, memory_order_relaxed) : 0u;
+    if (out_failed) *out_failed = sess ? atomic_load_explicit(&sess->writerFailed, memory_order_acquire) : 0;
+    if (out_finalizing) *out_finalizing = (int32_t)atomic_load_explicit(&g_rec.finalizing, memory_order_acquire);
+}
+
+void vj_rec_get_extra_stats(uint64_t *out_alloc_failures, uint64_t *out_discarded_after_stop) {
+    VjRecSession *sess = vj_rec_get_stats_session();
+    if (out_alloc_failures) *out_alloc_failures = sess ? atomic_load_explicit(&sess->allocFailures, memory_order_relaxed) : 0u;
+    if (out_discarded_after_stop) *out_discarded_after_stop = sess ? atomic_load_explicit(&sess->discardedAfterStop, memory_order_relaxed) : 0u;
+}
+
+uint64_t vj_rec_get_submitted(void) {
+    VjRecSession *sess = vj_rec_get_stats_session();
+    return sess ? atomic_load_explicit(&sess->videoFramesSubmitted, memory_order_relaxed) : 0u;
+}
+
+uint64_t vj_rec_get_outcome(int32_t *out_state, char *out_name, uint32_t name_cap) {
+    os_unfair_lock_lock(&g_rec.outcomeLock);
+    uint64_t seq = g_rec.outcomeSeq;
+    if (out_state) *out_state = g_rec.outcomeState;
+    if (out_name && name_cap > 0) {
+        snprintf(out_name, name_cap, "%s", g_rec.outcomeName);
+    }
+    os_unfair_lock_unlock(&g_rec.outcomeLock);
+    return seq;
 }

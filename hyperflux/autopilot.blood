@@ -1,10 +1,36 @@
 /// Perpetual Auto-VJ Autopilot: choreographs an endless, musically synchronized
-/// nightclub show — morphing smoothly across 4 3D worlds, 5 HDR palettes, kaleidoscope
-/// symmetry folds, camera flights, feedback trails, mouse steering, and beat-drop shockwaves.
+/// nightclub show across 12 3D worlds, 8 HDR palettes, 4 moods, 9 energy levels,
+/// stacked FX, and full Xbox controller + keyboard/mouse performance gestures.
 namespace hyperflux
 
 priv const SCENE_COUNT: u32 = 12u32
 priv const PALETTE_COUNT: u32 = 8u32
+priv const MOOD_COUNT: u32 = 4u32
+priv const PI: f32 = 3.1415927
+
+// Gamepad button bit positions in VjInput.{held, pressed, released}
+pub const BTN_A: u32 = 1u32 << 0u32
+pub const BTN_B: u32 = 1u32 << 1u32
+pub const BTN_X: u32 = 1u32 << 2u32
+pub const BTN_Y: u32 = 1u32 << 3u32
+pub const BTN_LB: u32 = 1u32 << 4u32
+pub const BTN_RB: u32 = 1u32 << 5u32
+pub const BTN_L3: u32 = 1u32 << 6u32
+pub const BTN_R3: u32 = 1u32 << 7u32
+pub const BTN_LEFT: u32 = 1u32 << 8u32
+pub const BTN_RIGHT: u32 = 1u32 << 9u32
+pub const BTN_UP: u32 = 1u32 << 10u32
+pub const BTN_DOWN: u32 = 1u32 << 11u32
+pub const BTN_MENU: u32 = 1u32 << 12u32
+pub const BTN_VIEW: u32 = 1u32 << 13u32
+pub const BTN_SHARE: u32 = 1u32 << 14u32
+pub const BTN_GUIDE: u32 = 1u32 << 15u32
+
+// Energy ladder stops (9 levels, default index 4 = 1.00x)
+priv const ENERGY_MIN: f32 = 0.40
+priv const ENERGY_MAX: f32 = 2.20
+priv const ENERGY_DEFAULT: f32 = 1.00
+priv const STICK_DEADZONE: f32 = 0.15
 
 @repr(C)
 @derive(Copy)
@@ -25,6 +51,19 @@ pub struct VjInput {
     pub pointer_y: f32 = 0.0
     pub scroll_dy: f32 = 0.0
     pub flags: u32 = 0u32
+    // Appended controller state (Blood owns mapping & dead zones)
+    pub lx: f32 = 0.0
+    pub ly: f32 = 0.0
+    pub rx: f32 = 0.0
+    pub ry: f32 = 0.0
+    pub lt: f32 = 0.0
+    pub rt: f32 = 0.0
+    pub held: u32 = 0u32
+    pub pressed: u32 = 0u32
+    pub released: u32 = 0u32
+    pub connected: u32 = 0u32
+    // 0 = none, 1..4 = keyboard mood selection (Jungle, Lounge, Club, Industrial)
+    pub mood_request: u32 = 0u32
 }
 
 @repr(C)
@@ -66,7 +105,7 @@ pub struct VjFrame {
 
     pub bands: [f32; 8] = [0.0; 8]
 
-    pub hud_visible: u32 = 1u32
+    pub hud_visible: u32 = 0u32
     pub auto_vj: u32 = 1u32
     pub audio_source: u32 = 2u32
     pub bpm_x10: u32 = 1280u32
@@ -80,20 +119,55 @@ pub struct VjFrame {
     pub recording: u32 = 0u32
     pub rec_sec: f32 = 0.0
     pub fx_flags: u32 = 0u32
+
+    // Appended instrument outputs (exact C/Blood/Metal layout match)
+    pub zoom: f32 = 1.0
+    pub bloom_gain: f32 = 1.0
+    pub particle_accent: f32 = 0.0
+    pub invert_pulse: f32 = 0.0
+    // Jungle, Lounge, Club, Industrial — each 0..1, sum == 1
+    pub mood_weights: [f32; 4] = [1.0, 0.0, 0.0, 0.0]
 }
 
 pub struct PerpetualVj {
     pub time_sec: f32 = 0.0
     pub auto_vj: bool = true
-    pub hud_visible: bool = true
+    pub hud_visible: bool = false
     pub blackout_target: bool = false
+    pub manual_blackout: f32 = 0.0
     pub blackout: f32 = 0.0
-    pub intensity: f32 = 1.0
+
+    // Persistent 9-level energy ladder (smoothed value exported in VjFrame.intensity)
+    pub intensity_target: f32 = 1.00
+    pub intensity: f32 = 1.00
+    pub intensity_ramp_start: f32 = 1.00
+    pub intensity_ramp_progress: f32 = 1.0
+    pub intensity_ramp_duration: f32 = 0.25
+
+    // Tempo tracking for beat-synced ramps (0 = unknown/missing tempo -> 0.5 s/beat)
+    pub current_bpm_x10: u32 = 1280u32
+    pub current_audio_source: u32 = 2u32
+
+    // 4 moods: 0=Jungle, 1=Lounge, 2=Club, 3=Industrial
+    pub mood_target: u32 = 0u32
+    pub mood_weights: [f32; 4] = [1.0, 0.0, 0.0, 0.0]
+    pub mood_start_weights: [f32; 4] = [1.0, 0.0, 0.0, 0.0]
+    pub mood_progress: f32 = 1.0
+    pub mood_transitioning: bool = false
+    pub mood_duration_sec: f32 = 2.0
+
+    // Auto-VJ smooth blend between auto (1.0) and manual (0.0) over 1 beat
+    pub auto_blend: f32 = 1.0
+    pub auto_blend_start: f32 = 1.0
+    pub auto_blend_progress: f32 = 1.0
+    pub auto_blend_duration: f32 = 0.5
 
     pub scene_a: u32 = 0u32
     pub scene_b: u32 = 1u32
     pub scene_morph: f32 = 0.0
     pub scene_morphing: bool = false
+    pub scene_pending: u32 = 0u32
+    pub has_scene_pending: bool = false
     pub scene_beats: u64 = 0u64
 
     pub palette_a: u32 = 0u32
@@ -101,6 +175,8 @@ pub struct PerpetualVj {
     pub palette_morph: f32 = 0.0
     pub palette_speed: f32 = 0.25
     pub palette_morphing: bool = false
+    pub palette_pending: u32 = 0u32
+    pub has_palette_pending: bool = false
     pub palette_beats: u64 = 0u64
 
     pub symmetry: f32 = 6.0
@@ -114,6 +190,51 @@ pub struct PerpetualVj {
     pub steer_y: f32 = 0.0
     pub steer_target_x: f32 = 0.0
     pub steer_target_y: f32 = 0.0
+
+    // Smoothed analog gamepad axes (return to neutral within 300 ms)
+    pub pad_lx: f32 = 0.0
+    pub pad_ly: f32 = 0.0
+    pub pad_rx: f32 = 0.0
+    pub pad_ry: f32 = 0.0
+    pub pad_lt: f32 = 0.0
+    pub pad_rt: f32 = 0.0
+    pub pad_lx_target: f32 = 0.0
+    pub pad_ly_target: f32 = 0.0
+    pub pad_rx_target: f32 = 0.0
+    pub pad_ry_target: f32 = 0.0
+    pub pad_lt_target: f32 = 0.0
+    pub pad_rt_target: f32 = 0.0
+
+    // Chord & modifier tracking
+    pub pad_connected_prev: bool = false
+    pub pad_x_held_prev: bool = false
+    pub pad_l3_held_prev: bool = false
+    pub pad_x_chord_used: bool = false
+    pub pad_l3_chord_used: bool = false
+    pub pad_lb_used: bool = false
+    pub pad_rb_used: bool = false
+    // Stale hold & axis guards on reconnect (#15)
+    pub pad_stale_held_mask: u32 = 0u32
+    pub pad_stale_lstick: bool = false
+    pub pad_stale_rstick: bool = false
+    pub pad_stale_lt: bool = false
+    pub pad_stale_rt: bool = false
+
+    // Pointer steering takeover & suppression (#9, B5)
+    pub ptr_suppressed: bool = false
+    pub ptr_last_x: f32 = 0.0
+    pub ptr_last_y: f32 = 0.0
+    pub ptr_hold_sec: f32 = 0.0
+    pub ptr_event_seen: bool = false
+
+    // Smooth L3 recenter roll easing (S3)
+    pub roll_recentering: bool = false
+
+    // Momentary instrument pulses
+    pub zoom: f32 = 1.0
+    pub bloom_gain: f32 = 1.0
+    pub particle_accent: f32 = 0.0
+    pub invert_pulse: f32 = 0.0
 
     pub drop_flash: f32 = 0.0
     pub feedback: f32 = 0.58
@@ -155,22 +276,231 @@ priv fn next_rand(mut vj: PerpetualVj) -> u32 {
 }
 
 @budget(max_heap_allocs: 0)
+priv fn beat_duration_sec(bpm_x10: u32, audio_source: u32) -> f32 {
+    // Missing tempo or Live Only waiting for sound -> 2 s per 4 beats (0.5 s/beat)
+    if audio_source == 3u32 || bpm_x10 == 0u32 {
+        return 0.5
+    }
+    clamp_f32(60.0 / (bpm_x10.to_f32() * 0.1), 0.25, 1.2)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn energy_stop(idx: u32) -> f32 {
+    if idx == 0u32 { return 0.40 }
+    if idx == 1u32 { return 0.55 }
+    if idx == 2u32 { return 0.70 }
+    if idx == 3u32 { return 0.85 }
+    if idx == 4u32 { return 1.00 }
+    if idx == 5u32 { return 1.20 }
+    if idx == 6u32 { return 1.45 }
+    if idx == 7u32 { return 1.80 }
+    2.20
+}
+
+@budget(max_heap_allocs: 0)
+priv fn step_energy_up(target: f32) -> f32 {
+    for i in 0..9u32 {
+        let s = energy_stop(i)
+        if s > target + 0.0005 {
+            return s
+        }
+    }
+    ENERGY_MAX
+}
+
+@budget(max_heap_allocs: 0)
+priv fn step_energy_down(target: f32) -> f32 {
+    let best = ENERGY_MIN
+    for i in 0..9u32 {
+        let s = energy_stop(i)
+        if s < target - 0.0005 {
+            best = s
+        }
+    }
+    best
+}
+
+@budget(max_heap_allocs: 0)
+priv fn set_energy_target(mut vj: PerpetualVj, raw_target: f32) {
+    let clamped = clamp_f32(raw_target, ENERGY_MIN, ENERGY_MAX)
+    if clamped == vj.intensity_target && vj.intensity_ramp_progress >= 1.0 {
+        return
+    }
+    let beat_sec = beat_duration_sec(vj.current_bpm_x10, vj.current_audio_source)
+    vj.intensity_target = clamped
+    vj.intensity_ramp_start = vj.intensity
+    vj.intensity_ramp_progress = 0.0
+    // Half a beat (250 ms without tempo)
+    vj.intensity_ramp_duration = 0.5 * beat_sec
+}
+
+@budget(max_heap_allocs: 0)
+priv fn request_mood(mut vj: PerpetualVj, mood_idx: u32) {
+    let target = mood_idx % MOOD_COUNT
+    // B6: repeating a request for the current mood target is a no-op (never restarts ramp)
+    if vj.mood_target == target {
+        return
+    }
+    let beat_sec = beat_duration_sec(vj.current_bpm_x10, vj.current_audio_source)
+    for i in 0..4u64 {
+        vj.mood_start_weights[i] = vj.mood_weights[i]
+    }
+    vj.mood_target = target
+    vj.mood_progress = 0.0
+    vj.mood_transitioning = true
+    // Four beats (2 s without tempo)
+    vj.mood_duration_sec = 4.0 * beat_sec
+}
+
+@budget(max_heap_allocs: 0)
+priv fn resume_auto_vj(mut vj: PerpetualVj) {
+    let beat_sec = beat_duration_sec(vj.current_bpm_x10, vj.current_audio_source)
+    if !vj.auto_vj {
+        vj.auto_vj = true
+        vj.auto_blend_start = vj.auto_blend
+        vj.auto_blend_progress = 0.0
+        vj.auto_blend_duration = beat_sec
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn enter_manual_scene(mut vj: PerpetualVj, target: u32) {
+    // B2: smoothly ease auto_blend down to 0 over 1 beat (no camera snap)
+    if vj.auto_vj {
+        let beat_sec = beat_duration_sec(vj.current_bpm_x10, vj.current_audio_source)
+        vj.auto_vj = false
+        vj.auto_blend_start = vj.auto_blend
+        vj.auto_blend_progress = 0.0
+        vj.auto_blend_duration = beat_sec
+    }
+    begin_scene_morph(mut vj, target)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn favored_world_for_mood(mood: u32, slot: u32) -> u32 {
+    let s = slot % 4u32
+    if mood == 0u32 {
+        // Tulum Jungle: coral, mycelium, jelly, fluxfield
+        if s == 0u32 { return 5u32 }
+        if s == 1u32 { return 7u32 }
+        if s == 2u32 { return 4u32 }
+        return 10u32
+    }
+    if mood == 1u32 {
+        // Velvet Lounge: nebula, vortex, jelly, eclipse
+        if s == 0u32 { return 6u32 }
+        if s == 1u32 { return 3u32 }
+        if s == 2u32 { return 4u32 }
+        return 11u32
+    }
+    if mood == 2u32 {
+        // Vegas Club: laser_stage, tunnel, fractal, vortex
+        if s == 0u32 { return 8u32 }
+        if s == 1u32 { return 0u32 }
+        if s == 2u32 { return 1u32 }
+        return 3u32
+    }
+    // Berghain Industrial: circuit, lattice, eclipse, tunnel
+    if s == 0u32 { return 9u32 }
+    if s == 1u32 { return 2u32 }
+    if s == 2u32 { return 11u32 }
+    0u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pick_auto_world(mut vj: PerpetualVj) -> u32 {
+    let r = next_rand(mut vj)
+    if (r % 4u32) != 0u32 {
+        // 75%: favor matching worlds for the active mood
+        let start = (r >> 2u32) % 4u32
+        for k in 0..4u32 {
+            let candidate = favored_world_for_mood(vj.mood_target, start + k)
+            if candidate != vj.scene_a {
+                return candidate
+            }
+        }
+    }
+    // 25%: explore any other world
+    let offset = 1u32 + ((r >> 4u32) % (SCENE_COUNT - 1u32))
+    (vj.scene_a + offset) % SCENE_COUNT
+}
+
+@budget(max_heap_allocs: 0)
+priv fn radial_deadzone(x: f32, y: f32, dz: f32) -> (f32, f32) {
+    let cx = clamp_f32(x, -1.0, 1.0)
+    let cy = clamp_f32(y, -1.0, 1.0)
+    let mag = std.f32.sqrt(cx * cx + cy * cy)
+    if mag <= dz {
+        return (0.0, 0.0)
+    }
+    let scaled = clamp_f32((mag - dz) / (1.0 - dz), 0.0, 1.0)
+    let inv = 1.0 / mag
+    (clamp_f32(cx * inv * scaled, -1.0, 1.0), clamp_f32(cy * inv * scaled, -1.0, 1.0))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn trigger_deadzone(v: f32) -> f32 {
+    let c = clamp_f32(v, 0.0, 1.0)
+    if c < 0.02 { 0.0 } else { c }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn current_scene_target(vj: PerpetualVj) -> u32 {
+    if vj.has_scene_pending {
+        vj.scene_pending
+    } else if vj.scene_morphing {
+        vj.scene_b
+    } else {
+        vj.scene_a
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn current_palette_target(vj: PerpetualVj) -> u32 {
+    if vj.has_palette_pending {
+        vj.palette_pending
+    } else if vj.palette_morphing {
+        vj.palette_b
+    } else {
+        vj.palette_a
+    }
+}
+
+@budget(max_heap_allocs: 0)
 priv fn begin_scene_morph(mut vj: PerpetualVj, target: u32) {
     let clamped = target % SCENE_COUNT
     if vj.scene_morphing {
-        if vj.scene_morph > 0.5 {
-            vj.scene_a = vj.scene_b
+        if clamped == vj.scene_b {
+            // Already heading to this target; cancel any pending third scene
+            vj.has_scene_pending = false
+            return
         }
-        vj.scene_morph = 0.0
+        if clamped == vj.scene_a {
+            // B1: continuous reversal — swap endpoints and invert morph fraction (zero pop)
+            let tmp = vj.scene_a
+            vj.scene_a = vj.scene_b
+            vj.scene_b = tmp
+            vj.scene_morph = 1.0 - vj.scene_morph
+            vj.has_scene_pending = false
+            vj.scene_beats = 0u64
+            return
+        }
+        // B1: third target while mid-morph — keep active blend continuous and retarget next
+        vj.scene_pending = clamped
+        vj.has_scene_pending = true
+        vj.scene_beats = 0u64
+        return
     }
     if clamped == vj.scene_a {
         vj.scene_morphing = false
+        vj.has_scene_pending = false
         vj.scene_morph = 0.0
         return
     }
     vj.scene_b = clamped
     vj.scene_morph = 0.0
     vj.scene_morphing = true
+    vj.has_scene_pending = false
     vj.scene_beats = 0u64
 }
 
@@ -178,13 +508,32 @@ priv fn begin_scene_morph(mut vj: PerpetualVj, target: u32) {
 priv fn begin_palette_morph(mut vj: PerpetualVj, target: u32, speed: f32) {
     let clamped = target % PALETTE_COUNT
     if vj.palette_morphing {
-        if vj.palette_morph > 0.5 {
-            vj.palette_a = vj.palette_b
+        if clamped == vj.palette_b {
+            vj.palette_speed = speed
+            vj.has_palette_pending = false
+            return
         }
-        vj.palette_morph = 0.0
+        if clamped == vj.palette_a {
+            // B1: continuous reversal — swap endpoints and invert morph fraction (zero pop)
+            let tmp = vj.palette_a
+            vj.palette_a = vj.palette_b
+            vj.palette_b = tmp
+            vj.palette_morph = 1.0 - vj.palette_morph
+            vj.palette_speed = speed
+            vj.has_palette_pending = false
+            vj.palette_beats = 0u64
+            return
+        }
+        // B1: third target while mid-morph — keep active blend continuous and retarget next
+        vj.palette_pending = clamped
+        vj.has_palette_pending = true
+        vj.palette_speed = speed
+        vj.palette_beats = 0u64
+        return
     }
     if clamped == vj.palette_a {
         vj.palette_morphing = false
+        vj.has_palette_pending = false
         vj.palette_morph = 0.0
         return
     }
@@ -192,43 +541,340 @@ priv fn begin_palette_morph(mut vj: PerpetualVj, target: u32, speed: f32) {
     vj.palette_morph = 0.0
     vj.palette_speed = speed
     vj.palette_morphing = true
+    vj.has_palette_pending = false
     vj.palette_beats = 0u64
 }
 
 @budget(max_heap_allocs: 0)
+priv fn fire_drop(mut vj: PerpetualVj) {
+    vj.drop_flash = 1.0
+    vj.particle_force = clamp_f32(vj.particle_force + 1.8, 0.2, 3.4)
+    if vj.auto_vj {
+        let next_pal = (vj.palette_a + 1u32 + (next_rand(mut vj) % (PALETTE_COUNT - 1u32))) % PALETTE_COUNT
+        begin_palette_morph(mut vj, next_pal, 1.4)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fire_particle_pulse(mut vj: PerpetualVj) {
+    vj.particle_accent = 1.0
+    vj.particle_force = clamp_f32(vj.particle_force + 1.2, 0.2, 3.4)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clear_all_fx(mut vj: PerpetualVj) {
+    vj.fx_warp = 0u32
+    vj.fx_mirror = 0u32
+    vj.fx_kaleido = 0u32
+    vj.fx_tile = 0u32
+    vj.fx_edge = 0u32
+    vj.fx_strobe = 0u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn wrap_angle_pi(angle: f32) -> f32 {
+    let turns = std.f32.floor((angle + PI) / TAU)
+    angle - turns * TAU
+}
+
+@budget(max_heap_allocs: 0)
+priv fn recenter_camera(mut vj: PerpetualVj, inp: VjInput) {
+    // S3 + N1: wrap cam_roll to [-pi, pi] so recenter takes the short way,
+    // and ease steering, zoom, and roll to neutral within 300 ms (no snap).
+    vj.cam_roll = wrap_angle_pi(vj.cam_roll)
+    vj.steer_target_x = 0.0
+    vj.steer_target_y = 0.0
+    vj.ptr_hold_sec = 1.0
+    vj.ptr_suppressed = true
+    vj.ptr_last_x = inp.pointer_x
+    vj.ptr_last_y = inp.pointer_y
+    vj.pad_lx_target = 0.0
+    vj.pad_ly_target = 0.0
+    vj.pad_rx_target = 0.0
+    vj.pad_ry_target = 0.0
+    vj.roll_recentering = true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn reset_pad_state(mut vj: PerpetualVj) {
+    vj.pad_lx_target = 0.0
+    vj.pad_ly_target = 0.0
+    vj.pad_rx_target = 0.0
+    vj.pad_ry_target = 0.0
+    vj.pad_lt_target = 0.0
+    vj.pad_rt_target = 0.0
+    vj.pad_x_held_prev = false
+    vj.pad_l3_held_prev = false
+    vj.pad_x_chord_used = false
+    vj.pad_l3_chord_used = false
+    vj.pad_lb_used = false
+    vj.pad_rb_used = false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn apply_gamepad_input(mut vj: PerpetualVj, inp: VjInput) -> bool {
+    if inp.connected == 0u32 {
+        if vj.pad_connected_prev {
+            reset_pad_state(mut vj)
+            vj.pad_stale_held_mask = 0u32
+            vj.pad_stale_lstick = false
+            vj.pad_stale_rstick = false
+            vj.pad_stale_lt = false
+            vj.pad_stale_rt = false
+            vj.steer_target_x = 0.0
+            vj.steer_target_y = 0.0
+            vj.ptr_suppressed = true
+            vj.ptr_last_x = inp.pointer_x
+            vj.ptr_last_y = inp.pointer_y
+        }
+        vj.pad_connected_prev = false
+        return false
+    }
+
+    let (raw_dlx, raw_dly) = radial_deadzone(inp.lx, inp.ly, STICK_DEADZONE)
+    let (raw_drx, raw_dry) = radial_deadzone(inp.rx, inp.ry, STICK_DEADZONE)
+    let raw_lt = trigger_deadzone(inp.lt)
+    let raw_rt = trigger_deadzone(inp.rt)
+
+    if !vj.pad_connected_prev {
+        // Reconnect neutral (#15): adopt already-held bits as stale so releasing them
+        // cannot fire solo actions, and keep deflected sticks/triggers neutral until centered.
+        reset_pad_state(mut vj)
+        vj.pad_connected_prev = true
+        vj.pad_stale_held_mask = inp.held
+        vj.pad_stale_lstick = (raw_dlx != 0.0) || (raw_dly != 0.0)
+        vj.pad_stale_rstick = (raw_drx != 0.0) || (raw_dry != 0.0)
+        vj.pad_stale_lt = raw_lt > 0.0
+        vj.pad_stale_rt = raw_rt > 0.0
+        vj.steer_target_x = 0.0
+        vj.steer_target_y = 0.0
+        vj.ptr_suppressed = true
+        vj.ptr_last_x = inp.pointer_x
+        vj.ptr_last_y = inp.pointer_y
+        return false
+    }
+
+    // Clear stale axis flags once each control returns inside its dead zone
+    if vj.pad_stale_lstick && raw_dlx == 0.0 && raw_dly == 0.0 { vj.pad_stale_lstick = false }
+    if vj.pad_stale_rstick && raw_drx == 0.0 && raw_dry == 0.0 { vj.pad_stale_rstick = false }
+    if vj.pad_stale_lt && raw_lt == 0.0 { vj.pad_stale_lt = false }
+    if vj.pad_stale_rt && raw_rt == 0.0 { vj.pad_stale_rt = false }
+
+    let dlx: f32 = if vj.pad_stale_lstick { 0.0 } else { raw_dlx }
+    let dly: f32 = if vj.pad_stale_lstick { 0.0 } else { raw_dly }
+    let drx: f32 = if vj.pad_stale_rstick { 0.0 } else { raw_drx }
+    let dry: f32 = if vj.pad_stale_rstick { 0.0 } else { raw_dry }
+    let lt_val: f32 = if vj.pad_stale_lt { 0.0 } else { raw_lt }
+    let rt_val: f32 = if vj.pad_stale_rt { 0.0 } else { raw_rt }
+
+    vj.pad_lx_target = dlx
+    vj.pad_ly_target = dly
+    vj.pad_rx_target = drx
+    vj.pad_ry_target = dry
+    vj.pad_lt_target = lt_val
+    vj.pad_rt_target = rt_val
+
+    let left_stick_active = (dlx != 0.0) || (dly != 0.0)
+
+    let held = inp.held & (~vj.pad_stale_held_mask)
+    let pressed = inp.pressed
+    let released = inp.released & (~vj.pad_stale_held_mask)
+    // Retire stale bits as soon as they are no longer held
+    vj.pad_stale_held_mask = vj.pad_stale_held_mask & inp.held
+
+    let l3_held = (held & BTN_L3) != 0u32
+    let x_held = (held & BTN_X) != 0u32
+
+    // Modifier is active when held prior to the press of the chorded button
+    let l3_mod = l3_held && ((pressed & BTN_L3) == 0u32 || vj.pad_l3_held_prev)
+    let x_mod = x_held && ((pressed & BTN_X) == 0u32 || vj.pad_x_held_prev)
+
+    let x_consumed = false
+    let b_consumed = false
+    let lb_consumed = false
+    let rb_consumed = false
+    let dpad_consumed = false
+
+    // 1. L3 chords take highest priority (including L3+X over X mode selection and D-pad FX)
+    if l3_mod && (pressed & BTN_X) != 0u32 {
+        fire_particle_pulse(mut vj)
+        vj.pad_l3_chord_used = true
+        vj.pad_x_chord_used = true
+        x_consumed = true
+        dpad_consumed = true
+    }
+    if l3_mod && x_held {
+        // B4: while L3+X chord is held, suppress D-pad FX and X mood selection
+        dpad_consumed = true
+    }
+    if l3_mod && (pressed & BTN_B) != 0u32 {
+        vj.invert_pulse = 1.0
+        vj.pad_l3_chord_used = true
+        b_consumed = true
+    }
+
+    // 2. X chords (only when X is held first and L3 is not acting as modifier)
+    if x_mod && !l3_mod && !x_consumed {
+        let x_prev = (pressed & BTN_LB) != 0u32
+        let x_next = (pressed & BTN_RB) != 0u32
+        if x_prev && x_next {
+            // Opposite scene steps cancel; suppress energy and spread
+            vj.pad_x_chord_used = true
+            lb_consumed = true
+            rb_consumed = true
+        } else if x_prev {
+            let base = current_scene_target(vj)
+            enter_manual_scene(mut vj, (base + SCENE_COUNT - 1u32) % SCENE_COUNT)
+            vj.pad_x_chord_used = true
+            lb_consumed = true
+        } else if x_next {
+            let base = current_scene_target(vj)
+            enter_manual_scene(mut vj, (base + 1u32) % SCENE_COUNT)
+            vj.pad_x_chord_used = true
+            rb_consumed = true
+        }
+
+        // X + D-pad selects mood: up=Jungle, left=Lounge, right=Club, down=Industrial
+        if (pressed & BTN_UP) != 0u32 {
+            request_mood(mut vj, 0u32)
+            vj.pad_x_chord_used = true
+            dpad_consumed = true
+        } else if (pressed & BTN_LEFT) != 0u32 {
+            request_mood(mut vj, 1u32)
+            vj.pad_x_chord_used = true
+            dpad_consumed = true
+        } else if (pressed & BTN_RIGHT) != 0u32 {
+            request_mood(mut vj, 2u32)
+            vj.pad_x_chord_used = true
+            dpad_consumed = true
+        } else if (pressed & BTN_DOWN) != 0u32 {
+            request_mood(mut vj, 3u32)
+            vj.pad_x_chord_used = true
+            dpad_consumed = true
+        }
+    }
+
+    // 3. Bare LB / RB energy ladder (no hold repeat, X chords never touch energy)
+    if !lb_consumed && !rb_consumed && !x_mod {
+        let lb_active = (held & BTN_LB) != 0u32 || (pressed & BTN_LB) != 0u32
+        let rb_active = (held & BTN_RB) != 0u32 || (pressed & BTN_RB) != 0u32
+        let lb_edge = (pressed & BTN_LB) != 0u32
+        let rb_edge = (pressed & BTN_RB) != 0u32
+
+        if lb_active && rb_active && (lb_edge || rb_edge) {
+            set_energy_target(mut vj, ENERGY_DEFAULT)
+            vj.pad_lb_used = true
+            vj.pad_rb_used = true
+            lb_consumed = true
+            rb_consumed = true
+        } else if lb_edge && !rb_active {
+            set_energy_target(mut vj, step_energy_down(vj.intensity_target))
+            vj.pad_lb_used = true
+            lb_consumed = true
+        } else if rb_edge && !lb_active {
+            set_energy_target(mut vj, step_energy_up(vj.intensity_target))
+            vj.pad_rb_used = true
+            rb_consumed = true
+        }
+    }
+
+    // 4. Single-press actions
+    if (pressed & BTN_A) != 0u32 || (pressed & BTN_GUIDE) != 0u32 {
+        fire_drop(mut vj)
+    }
+    if !b_consumed && (pressed & BTN_B) != 0u32 {
+        let base = current_palette_target(vj)
+        begin_palette_morph(mut vj, (base + 1u32) % PALETTE_COUNT, 2.5)
+    }
+    if (pressed & BTN_Y) != 0u32 {
+        resume_auto_vj(mut vj)
+    }
+    if (pressed & BTN_R3) != 0u32 {
+        vj.fx_edge = 1u32 - vj.fx_edge
+    }
+    if (pressed & BTN_MENU) != 0u32 {
+        clear_all_fx(mut vj)
+    }
+    if (pressed & BTN_VIEW) != 0u32 {
+        fire_particle_pulse(mut vj)
+    }
+    if (pressed & BTN_SHARE) != 0u32 {
+        vj.invert_pulse = 1.0
+    }
+    if !dpad_consumed {
+        if (pressed & BTN_LEFT) != 0u32 {
+            vj.fx_mirror = (vj.fx_mirror + 1u32) % 3u32
+        }
+        if (pressed & BTN_RIGHT) != 0u32 {
+            vj.fx_kaleido = (vj.fx_kaleido + 1u32) % 4u32
+        }
+        if (pressed & BTN_UP) != 0u32 {
+            vj.fx_tile = (vj.fx_tile + 1u32) % 3u32
+        }
+        if (pressed & BTN_DOWN) != 0u32 {
+            vj.fx_warp = (vj.fx_warp + 1u32) % 4u32
+        }
+    }
+
+    // 5. Solo X and L3 fire on release only if no chord consumed them
+    if (released & BTN_X) != 0u32 {
+        if !vj.pad_x_chord_used && !x_consumed {
+            vj.color_spread = (vj.color_spread + 1u32) % 4u32
+        }
+        vj.pad_x_chord_used = false
+    }
+    if (released & BTN_L3) != 0u32 {
+        if !vj.pad_l3_chord_used {
+            recenter_camera(mut vj, inp)
+        }
+        vj.pad_l3_chord_used = false
+    }
+    if (released & BTN_LB) != 0u32 {
+        vj.pad_lb_used = false
+    }
+    if (released & BTN_RB) != 0u32 {
+        vj.pad_rb_used = false
+    }
+
+    vj.pad_x_held_prev = x_held
+    vj.pad_l3_held_prev = l3_held
+    left_stick_active
+}
+
+@budget(max_heap_allocs: 0)
 pub fn PerpetualVj.apply_input(mut vj: PerpetualVj, inp: VjInput, mut audio: AudioAnalyzer) {
+    // Keyboard mood selection (1..4 = Jungle, Lounge, Club, Industrial)
+    if inp.mood_request >= 1u32 && inp.mood_request <= 4u32 {
+        request_mood(mut vj, inp.mood_request - 1u32)
+    }
+
+    // Keyboard scene controls
     if inp.scene_key == 0i32 {
-        vj.auto_vj = true
+        resume_auto_vj(mut vj)
     } else if inp.scene_key >= 1i32 && inp.scene_key <= 12i32 {
-        vj.auto_vj = false
-        begin_scene_morph(mut vj, (inp.scene_key - 1i32).to_u32())
+        enter_manual_scene(mut vj, (inp.scene_key - 1i32).to_u32())
     }
-    if (inp.flags & 32u32) != 0u32 {
-        // Gamepad L1: previous 3D scene
-        vj.auto_vj = false
-        let base = if vj.scene_morphing { vj.scene_b } else { vj.scene_a }
-        begin_scene_morph(mut vj, (base + SCENE_COUNT - 1u32) % SCENE_COUNT)
+
+    // Keyboard arrows prev/next scene (opposite steps cancel; rapid steps preserved)
+    let kb_prev = (inp.flags & 32u32) != 0u32
+    let kb_next = (inp.flags & 64u32) != 0u32
+    if kb_prev && !kb_next {
+        let base = current_scene_target(vj)
+        enter_manual_scene(mut vj, (base + SCENE_COUNT - 1u32) % SCENE_COUNT)
+    } else if kb_next && !kb_prev {
+        let base = current_scene_target(vj)
+        enter_manual_scene(mut vj, (base + 1u32) % SCENE_COUNT)
     }
-    if (inp.flags & 64u32) != 0u32 {
-        // Gamepad R1: next 3D scene
-        vj.auto_vj = false
-        let base = if vj.scene_morphing { vj.scene_b } else { vj.scene_a }
-        begin_scene_morph(mut vj, (base + 1u32) % SCENE_COUNT)
-    }
+
     if inp.palette_next != 0u32 {
-        let base = if vj.palette_morphing { vj.palette_b } else { vj.palette_a }
+        let base = current_palette_target(vj)
         begin_palette_morph(mut vj, (base + 1u32) % PALETTE_COUNT, 2.5)
     }
     if inp.audio_mode_next != 0u32 {
         audio.cycle_mode()
     }
     if inp.drop_trigger != 0u32 {
-        vj.drop_flash = 1.0
-        vj.particle_force = 2.6
-        if vj.auto_vj {
-            let next_pal = (vj.palette_a + 1u32 + (next_rand(mut vj) % (PALETTE_COUNT - 1u32))) % PALETTE_COUNT
-            begin_palette_morph(mut vj, next_pal, 1.4)
-        }
+        fire_drop(mut vj)
     }
     if inp.toggle_hud != 0u32 {
         vj.hud_visible = !vj.hud_visible
@@ -237,49 +883,68 @@ pub fn PerpetualVj.apply_input(mut vj: PerpetualVj, inp: VjInput, mut audio: Aud
         vj.blackout_target = !vj.blackout_target
     }
     if inp.scroll_dy != 0.0 {
-        vj.intensity = clamp_f32(vj.intensity + inp.scroll_dy * 0.015, 0.4, 2.2)
+        // Mouse scroll stays continuous; next LB/RB tap steps from target
+        vj.intensity_target = clamp_f32(vj.intensity_target + inp.scroll_dy * 0.015, ENERGY_MIN, ENERGY_MAX)
+        vj.intensity = vj.intensity_target
+        vj.intensity_ramp_progress = 1.0
     }
     if (inp.flags & 4u32) != 0u32 {
-        // Cycle Kaleidoscope mirror folds: 0(Off) -> 1(4x) -> 2(6x) -> 3(8x) -> 0
         vj.fx_kaleido = (vj.fx_kaleido + 1u32) % 4u32
     }
     if (inp.flags & 8u32) != 0u32 {
-        // Cycle Warp FX: 0(Off) -> 1(Liquid) -> 2(Prism) -> 3(Spiral)
         vj.fx_warp = (vj.fx_warp + 1u32) % 4u32
     }
     if (inp.flags & 16u32) != 0u32 {
         vj.color_spread = (vj.color_spread + 1u32) % 4u32
     }
     if (inp.flags & 256u32) != 0u32 {
-        // Cycle Mirror FX: 0(Off) -> 1(H-Mirror) -> 2(Quad-Mirror)
         vj.fx_mirror = (vj.fx_mirror + 1u32) % 3u32
     }
     if (inp.flags & 512u32) != 0u32 {
-        // Cycle LED Tile Grid: 0(Off) -> 1(2x2) -> 2(3x3)
         vj.fx_tile = (vj.fx_tile + 1u32) % 3u32
     }
     if (inp.flags & 1024u32) != 0u32 {
         vj.fx_edge = 1u32 - vj.fx_edge
     }
     if (inp.flags & 2048u32) != 0u32 {
-        // Cycle Beat Strobe / Invert Punch: 0(Off) -> 1(Strobe) -> 2(Invert)
         vj.fx_strobe = (vj.fx_strobe + 1u32) % 3u32
     }
     if (inp.flags & 4096u32) != 0u32 {
-        // Clear all stacked Display FX cleanly in one tap
-        vj.fx_warp = 0u32
-        vj.fx_mirror = 0u32
-        vj.fx_kaleido = 0u32
-        vj.fx_tile = 0u32
-        vj.fx_edge = 0u32
-        vj.fx_strobe = 0u32
+        clear_all_fx(mut vj)
     }
-    if (inp.flags & 1u32) != 0u32 {
-        vj.steer_target_x = clamp_f32(inp.pointer_x, -1.0, 1.0)
-        vj.steer_target_y = clamp_f32(inp.pointer_y, -1.0, 1.0)
-    } else {
+    // Apply Xbox controller gestures, chords, energy ladder, and mood selection
+    let left_stick_active = apply_gamepad_input(mut vj, inp)
+
+    // Pointer steering rule (#9, B5): active left stick wins and discards stale pointer input.
+    // Between sparse mouse motion events, hold target briefly (80 ms) then ease to neutral within 300 ms.
+    vj.ptr_event_seen = false
+    if left_stick_active {
         vj.steer_target_x = 0.0
         vj.steer_target_y = 0.0
+        vj.ptr_hold_sec = 1.0
+        vj.ptr_suppressed = true
+        vj.ptr_last_x = inp.pointer_x
+        vj.ptr_last_y = inp.pointer_y
+    } else if (inp.flags & 1u32) != 0u32 {
+        let dx = inp.pointer_x - vj.ptr_last_x
+        let dy = inp.pointer_y - vj.ptr_last_y
+        let moved = (dx < -0.0001 || dx > 0.0001) || (dy < -0.0001 || dy > 0.0001)
+        if !vj.ptr_suppressed || moved {
+            vj.ptr_suppressed = false
+            vj.steer_target_x = clamp_f32(inp.pointer_x, -1.0, 1.0)
+            vj.steer_target_y = clamp_f32(inp.pointer_y, -1.0, 1.0)
+            vj.ptr_last_x = inp.pointer_x
+            vj.ptr_last_y = inp.pointer_y
+            vj.ptr_hold_sec = 0.0
+            vj.ptr_event_seen = true
+        } else {
+            vj.steer_target_x = 0.0
+            vj.steer_target_y = 0.0
+            vj.ptr_hold_sec = 1.0
+        }
+    }
+    if vj.pad_rx_target != 0.0 {
+        vj.roll_recentering = false
     }
 }
 
@@ -295,6 +960,62 @@ pub fn PerpetualVj.step(
 ) -> VjFrame {
     let dt = clamp_f32(dt_raw, 0.001, 0.05)
     vj.time_sec += dt
+    vj.current_bpm_x10 = m.bpm_x10
+    vj.current_audio_source = m.audio_source
+
+    // Update persistent 4-mood blend weights (sum strictly == 1.0, each in [0, 1])
+    if vj.mood_transitioning {
+        let dur = if vj.mood_duration_sec > 0.001 { vj.mood_duration_sec } else { 2.0 }
+        vj.mood_progress = clamp_f32(vj.mood_progress + dt / dur, 0.0, 1.0)
+        let t = smoothstep01(vj.mood_progress)
+        let sum: f32 = 0.0
+        for i in 0..4u64 {
+            let goal: f32 = if i.to_u32() == vj.mood_target { 1.0 } else { 0.0 }
+            let val = clamp_f32(vj.mood_start_weights[i] + (goal - vj.mood_start_weights[i]) * t, 0.0, 1.0)
+            vj.mood_weights[i] = val
+            sum += val
+        }
+        if vj.mood_progress >= 1.0 {
+            for i in 0..4u64 {
+                vj.mood_weights[i] = if i.to_u32() == vj.mood_target { 1.0 } else { 0.0 }
+            }
+            vj.mood_transitioning = false
+        } else if sum > 0.0001 {
+            let inv = 1.0 / sum
+            for i in 0..4u64 {
+                vj.mood_weights[i] = clamp_f32(vj.mood_weights[i] * inv, 0.0, 1.0)
+            }
+        }
+    }
+
+    // Update persistent 9-level energy ramp (half a beat / 250 ms without tempo)
+    if vj.intensity_ramp_progress < 1.0 {
+        let dur = if vj.intensity_ramp_duration > 0.001 { vj.intensity_ramp_duration } else { 0.25 }
+        vj.intensity_ramp_progress = clamp_f32(vj.intensity_ramp_progress + dt / dur, 0.0, 1.0)
+        let t = smoothstep01(vj.intensity_ramp_progress)
+        vj.intensity = clamp_f32(vj.intensity_ramp_start + (vj.intensity_target - vj.intensity_ramp_start) * t, ENERGY_MIN, ENERGY_MAX)
+    } else {
+        vj.intensity = vj.intensity_target
+    }
+
+    // Smooth Auto-VJ blend between Auto (1.0) and manual (0.0) over 1 beat (B2)
+    let auto_goal: f32 = if vj.auto_vj { 1.0 } else { 0.0 }
+    if vj.auto_blend_progress < 1.0 {
+        let dur = if vj.auto_blend_duration > 0.001 { vj.auto_blend_duration } else { 0.5 }
+        vj.auto_blend_progress = clamp_f32(vj.auto_blend_progress + dt / dur, 0.0, 1.0)
+        let t = smoothstep01(vj.auto_blend_progress)
+        vj.auto_blend = vj.auto_blend_start + (auto_goal - vj.auto_blend_start) * t
+    } else {
+        vj.auto_blend = auto_goal
+    }
+
+    // Blended mood modifiers: Jungle (0.65/0.75), Lounge (0.35/0.45), Club (1.15/1.20), Industrial (0.85/1.10)
+    let w0 = vj.mood_weights[0]
+    let w1 = vj.mood_weights[1]
+    let w2 = vj.mood_weights[2]
+    let w3 = vj.mood_weights[3]
+    let mood_cam_speed = w0 * 0.65 + w1 * 0.35 + w2 * 1.15 + w3 * 0.85
+    let mood_beat_resp = w0 * 0.75 + w1 * 0.45 + w2 * 1.20 + w3 * 1.10
 
     if m.beat_trigger {
         vj.scene_beats += 1u64
@@ -306,8 +1027,8 @@ pub fn PerpetualVj.step(
                 vj.symmetry_target = 3.0 + (r % 6u32).to_f32()
             }
             if vj.scene_beats >= 32u64 && !vj.scene_morphing {
-                let offset = 1u32 + (next_rand(mut vj) % (SCENE_COUNT - 1u32))
-                begin_scene_morph(mut vj, (vj.scene_a + offset) % SCENE_COUNT)
+                let target_scene = pick_auto_world(mut vj)
+                begin_scene_morph(mut vj, target_scene)
             }
             if vj.palette_beats >= 24u64 && !vj.palette_morphing {
                 let offset = 1u32 + (next_rand(mut vj) % (PALETTE_COUNT - 1u32))
@@ -318,7 +1039,7 @@ pub fn PerpetualVj.step(
 
     if m.drop_trigger {
         vj.drop_flash = 1.0
-        vj.particle_force = 2.5
+        vj.particle_force = clamp_f32(vj.particle_force + 1.4 * mood_beat_resp, 0.2, 3.4)
         if vj.auto_vj && !vj.palette_morphing {
             let offset = 1u32 + (next_rand(mut vj) % (PALETTE_COUNT - 1u32))
             begin_palette_morph(mut vj, (vj.palette_a + offset) % PALETTE_COUNT, 0.85)
@@ -328,49 +1049,139 @@ pub fn PerpetualVj.step(
     }
 
     if vj.scene_morphing {
-        vj.scene_morph += dt * 0.28
+        let scene_rate: f32 = if vj.has_scene_pending { 0.70 } else { 0.28 }
+        vj.scene_morph += dt * scene_rate
         if vj.scene_morph >= 1.0 {
             vj.scene_a = vj.scene_b
-            vj.scene_morph = 0.0
-            vj.scene_morphing = false
+            if vj.has_scene_pending && vj.scene_pending != vj.scene_a {
+                vj.scene_b = vj.scene_pending
+                vj.has_scene_pending = false
+                vj.scene_morph = 0.0
+            } else {
+                vj.has_scene_pending = false
+                vj.scene_morph = 0.0
+                vj.scene_morphing = false
+            }
         }
     }
 
     if vj.palette_morphing {
-        vj.palette_morph += dt * vj.palette_speed
+        let pal_rate: f32 = if vj.has_palette_pending {
+            if vj.palette_speed > 2.5 { vj.palette_speed } else { 2.5 }
+        } else {
+            vj.palette_speed
+        }
+        vj.palette_morph += dt * pal_rate
         if vj.palette_morph >= 1.0 {
             vj.palette_a = vj.palette_b
-            vj.palette_morph = 0.0
-            vj.palette_morphing = false
+            if vj.has_palette_pending && vj.palette_pending != vj.palette_a {
+                vj.palette_b = vj.palette_pending
+                vj.has_palette_pending = false
+                vj.palette_morph = 0.0
+            } else {
+                vj.has_palette_pending = false
+                vj.palette_morph = 0.0
+                vj.palette_morphing = false
+            }
         }
     }
 
+    // Smooth steering and analog return (rate 16.0 -> <1% within 300 ms at 60 fps)
+    let pad_alpha = clamp_f32(dt * 16.0, 0.0, 1.0)
+    vj.pad_lx += (vj.pad_lx_target - vj.pad_lx) * pad_alpha
+    vj.pad_ly += (vj.pad_ly_target - vj.pad_ly) * pad_alpha
+    vj.pad_rx += (vj.pad_rx_target - vj.pad_rx) * pad_alpha
+    vj.pad_ry += (vj.pad_ry_target - vj.pad_ry) * pad_alpha
+    vj.pad_lt += (vj.pad_lt_target - vj.pad_lt) * pad_alpha
+    vj.pad_rt += (vj.pad_rt_target - vj.pad_rt) * pad_alpha
+
+    // Snap tiny residuals to exact zero
+    if vj.pad_lx_target == 0.0 && vj.pad_lx > -0.002 && vj.pad_lx < 0.002 { vj.pad_lx = 0.0 }
+    if vj.pad_ly_target == 0.0 && vj.pad_ly > -0.002 && vj.pad_ly < 0.002 { vj.pad_ly = 0.0 }
+    if vj.pad_rx_target == 0.0 && vj.pad_rx > -0.002 && vj.pad_rx < 0.002 { vj.pad_rx = 0.0 }
+    if vj.pad_ry_target == 0.0 && vj.pad_ry > -0.002 && vj.pad_ry < 0.002 { vj.pad_ry = 0.0 }
+    if vj.pad_lt_target == 0.0 && vj.pad_lt < 0.002 { vj.pad_lt = 0.0 }
+    if vj.pad_rt_target == 0.0 && vj.pad_rt < 0.002 { vj.pad_rt = 0.0 }
+
     vj.symmetry += (vj.symmetry_target - vj.symmetry) * clamp_f32(dt * 1.4, 0.0, 1.0)
-    vj.steer_x += (vj.steer_target_x - vj.steer_x) * clamp_f32(dt * 5.5, 0.0, 1.0)
-    vj.steer_y += (vj.steer_target_y - vj.steer_y) * clamp_f32(dt * 5.5, 0.0, 1.0)
+    // B5: hold pointer target briefly (80 ms) between sparse events, then ease to neutral within 300 ms
+    if !vj.ptr_event_seen {
+        vj.ptr_hold_sec += dt
+        if vj.ptr_hold_sec >= 0.08 {
+            vj.steer_target_x = 0.0
+            vj.steer_target_y = 0.0
+        }
+    }
+    let steer_alpha = clamp_f32(dt * 22.0, 0.0, 1.0)
+    vj.steer_x += (vj.steer_target_x - vj.steer_x) * steer_alpha
+    vj.steer_y += (vj.steer_target_y - vj.steer_y) * steer_alpha
+    if vj.steer_target_x == 0.0 && vj.steer_x > -0.002 && vj.steer_x < 0.002 { vj.steer_x = 0.0 }
+    if vj.steer_target_y == 0.0 && vj.steer_y > -0.002 && vj.steer_y < 0.002 { vj.steer_y = 0.0 }
 
-    let forward_speed = (1.65 + m.energy * 2.4 + m.kick * 3.2 + vj.drop_flash * 4.5 + m.buildup * 1.8) * vj.intensity
+    let energy_scale = vj.intensity
+    let forward_speed = (1.65 + (m.energy * 2.4 + m.kick * 3.2 + vj.drop_flash * 4.5 + m.buildup * 1.8) * mood_beat_resp)
+        * mood_cam_speed
+        * energy_scale
     vj.cam_z += dt * forward_speed
-    let roll_rate = (0.22 * std.f32.sin(vj.time_sec * 0.23) + m.mid * 0.28 * std.f32.cos(vj.time_sec * 0.41) + vj.steer_x * 0.45) * vj.intensity
-    vj.cam_roll += dt * roll_rate
-    vj.cam_x = std.f32.sin(vj.time_sec * 0.53) * (0.38 + m.mid * 0.22) + vj.steer_x * 0.75
-    vj.cam_y = std.f32.cos(vj.time_sec * 0.41) * (0.30 + m.bass * 0.18) + vj.steer_y * 0.55
 
-    let target_fb = clamp_f32(0.54 + m.buildup * 0.26 + m.mid * 0.10 - vj.drop_flash * 0.20, 0.35, 0.82)
+    // Cap ambient roll rate before adding manual right-stick X roll (±180°/s = ±PI rad/s)
+    let auto_roll_rate = clamp_f32(
+        (0.22 * std.f32.sin(vj.time_sec * 0.23) + m.mid * 0.28 * mood_beat_resp * std.f32.cos(vj.time_sec * 0.41) + vj.steer_x * 0.45)
+            * mood_cam_speed
+            * energy_scale,
+        -1.2,
+        1.2,
+    )
+    let manual_roll_rate = vj.pad_rx * PI
+    if vj.roll_recentering {
+        vj.cam_roll += (0.0 - vj.cam_roll) * pad_alpha
+        if vj.cam_roll > -0.005 && vj.cam_roll < 0.005 {
+            vj.cam_roll = 0.0
+            vj.roll_recentering = false
+        }
+    } else {
+        vj.cam_roll += dt * (auto_roll_rate + manual_roll_rate)
+    }
+
+    let auto_x = std.f32.sin(vj.time_sec * 0.53) * (0.38 + m.mid * 0.22 * mood_beat_resp) * vj.auto_blend
+    let auto_y = std.f32.cos(vj.time_sec * 0.41) * (0.30 + m.bass * 0.18 * mood_beat_resp) * vj.auto_blend
+    vj.cam_x = auto_x + vj.steer_x * 0.75 + vj.pad_lx
+    // B3: negate left stick Y so stick up matches mouse up (negative cam_y = top of screen)
+    vj.cam_y = auto_y + vj.steer_y * 0.55 - vj.pad_ly
+
+    // Right stick Y zooms 0.65..1.8x around 1.0x
+    vj.zoom = if vj.pad_ry >= 0.0 {
+        clamp_f32(1.0 + vj.pad_ry * 0.80, 0.65, 1.80)
+    } else {
+        clamp_f32(1.0 + vj.pad_ry * 0.35, 0.65, 1.80)
+    }
+
+    // RT adds bloom 1..2x and particle force up to 3.4
+    vj.bloom_gain = clamp_f32(1.0 + vj.pad_rt, 1.0, 2.0)
+
+    let target_fb = clamp_f32(0.54 + m.buildup * 0.26 * mood_beat_resp + m.mid * 0.10 - vj.drop_flash * 0.20, 0.35, 0.82)
     vj.feedback += (target_fb - vj.feedback) * clamp_f32(dt * 4.0, 0.0, 1.0)
 
-    let target_ca = clamp_f32((0.08 + m.kick * 0.65 + m.snare * 0.25 + vj.drop_flash * 0.90) * vj.intensity, 0.0, 1.8)
+    let target_ca = clamp_f32((0.08 + (m.kick * 0.65 + m.snare * 0.25 + vj.drop_flash * 0.90) * mood_beat_resp) * energy_scale, 0.0, 1.8)
     vj.chromatic += (target_ca - vj.chromatic) * clamp_f32(dt * 14.0, 0.0, 1.0)
 
-    let target_pf = clamp_f32((0.45 + m.bass * 1.1 + m.kick * 0.9) * vj.intensity, 0.2, 3.4)
+    // S1: keep base particle_force smoothed separately so momentary RT boost returns within 300 ms
+    let target_pf = clamp_f32((0.45 + (m.bass * 1.1 + m.kick * 0.9) * mood_beat_resp) * energy_scale, 0.2, 3.4)
     vj.particle_force += (target_pf - vj.particle_force) * clamp_f32(dt * 5.0, 0.0, 1.0)
+    let out_particle_force = clamp_f32(vj.particle_force + vj.pad_rt * 2.2, 0.2, 3.4)
 
+    // Decay momentary pulses cleanly
+    vj.particle_accent = clamp_f32(vj.particle_accent - dt * 2.5, 0.0, 1.0)
+    vj.invert_pulse = clamp_f32(vj.invert_pulse - dt * 3.8, 0.0, 1.0)
+
+    // Blackout wins: manual toggle or LT dimmer (0..1)
     let bo_goal: f32 = if vj.blackout_target { 1.0 } else { 0.0 }
-    vj.blackout += (bo_goal - vj.blackout) * clamp_f32(dt * 6.0, 0.0, 1.0)
+    vj.manual_blackout += (bo_goal - vj.manual_blackout) * clamp_f32(dt * 6.0, 0.0, 1.0)
+    vj.blackout = if vj.manual_blackout >= vj.pad_lt { vj.manual_blackout } else { vj.pad_lt }
 
-    // Sample composite percussion/energy pulse into rolling 32-slice history every ~33ms
+    // Sample composite percussion/energy pulse into rolling 32-slice history every ~32ms
     let cur_pulse = clamp_f32(
-        m.kick * 0.65 + m.snare * 0.42 + m.high * 0.28 + m.bass * 0.38 + vj.drop_flash * 0.55,
+        (m.kick * 0.65 + m.snare * 0.42 + m.high * 0.28 + m.bass * 0.38 + vj.drop_flash * 0.55) * mood_beat_resp,
         0.0,
         1.35,
     )
@@ -381,7 +1192,6 @@ pub fn PerpetualVj.step(
         vj.pulse_head = (vj.pulse_head + 1u32) & 31u32
         vj.pulse_hist[vj.pulse_head.to_u64()] = cur_pulse
     } else if cur_pulse > vj.pulse_hist[vj.pulse_head.to_u64()] {
-        // Peak-hold within the current 32ms slice so sharp snare/kick transients never slip between samples!
         vj.pulse_hist[vj.pulse_head.to_u64()] = cur_pulse
     }
 
@@ -418,7 +1228,7 @@ pub fn PerpetualVj.step(
 
         feedback: vj.feedback
         chromatic: vj.chromatic
-        particle_force: vj.particle_force
+        particle_force: out_particle_force
         blackout: vj.blackout
 
         bands
@@ -441,5 +1251,11 @@ pub fn PerpetualVj.step(
             | ((vj.color_spread & 0xFu32) << 16u32)
             | ((vj.fx_edge & 0x3u32) << 20u32)
             | ((vj.fx_strobe & 0x3u32) << 22u32)
+
+        zoom: vj.zoom
+        bloom_gain: vj.bloom_gain
+        particle_accent: vj.particle_accent
+        invert_pulse: vj.invert_pulse
+        mood_weights: vj.mood_weights
     }
 }

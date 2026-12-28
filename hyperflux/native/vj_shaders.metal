@@ -53,14 +53,56 @@ struct VjFrame {
     uint recording;
     float rec_sec;
     uint fx_flags;
+    float zoom;
+    float bloom_gain;
+    float particle_accent;
+    float invert_pulse;
+    float mood_weights[4];
 };
+static_assert(sizeof(VjFrame) == 352, "VjFrame must match vj_abi.h");
+
+static inline float4 moods(constant VjFrame &u) {
+    return float4(u.mood_weights[0], u.mood_weights[1], u.mood_weights[2], u.mood_weights[3]);
+}
+
+// Blood integrates camera travel. The shader receives unscaled transients.
+static inline float beat_gain(float4 w, float intensity) {
+    return dot(w, float4(0.75, 0.45, 1.20, 1.10)) * sqrt(clamp(intensity, 0.4, 2.2));
+}
+
+static inline float focal_length(constant VjFrame &u, float4 w) {
+    float recoil = beat_gain(w, u.intensity) * (0.085 * u.kick + (0.10 + 0.13 * w.z) * u.drop_flash);
+    return (1.15 - min(recoil, 0.46)) * clamp(u.zoom, 0.65, 1.80);
+}
+
+// A centered camera and a ray with no hit give an exact zero vector. Supply
+// a defined direction before atan2, even with Metal fast math enabled.
+static inline float polar_angle(float2 p) {
+    return atan2(p.y, all(p == 0.0) ? 1.0 : p.x);
+}
+
+// Test the exponent bits directly. Fast math may assume floats are finite.
+// Do not let bilinear history sampling carry a bad channel into the next frame.
+static inline float3 finite_light(float3 rgb) {
+    uint3 exponent = as_type<uint3>(rgb) & 0x7f800000u;
+    return select(rgb, float3(0.0), exponent == 0x7f800000u);
+}
+
+// Blood folds admitted live RMS into input_level. Include isolated highs
+// and quiet sustained notes without generating light from silence.
+static inline float audio_gate(constant VjFrame &u) {
+    float signal = max(max(u.energy, u.input_level), max(u.kick, u.drop_flash));
+    signal = max(signal, max(u.bass, 0.54 * u.mid + 0.74 * u.high + 0.44 * u.snare));
+    for (uint i = 0; i < 8; ++i) signal = max(signal, u.bands[i]);
+    return smoothstep(0.001, 0.012, signal);
+}
 
 struct Particle {
     float4 pos_life;
     float4 vel_seed;
 };
 
-// --- 5 Distinct, Deeply Saturated Club Color Themes (Zero Rainbow Soup) ---
+// The eight palettes remain independent of the four lighting treatments.
 static inline float3 tri_grad(float t, float3 c0, float3 c1, float3 c2) {
     float w = 0.5 + 0.5 * sin(t * 6.2831853);
     return (w < 0.5) ? mix(c0, c1, w * 2.0) : mix(c1, c2, (w - 0.5) * 2.0);
@@ -129,10 +171,21 @@ static inline float3 palette(float t, constant VjFrame &u) {
         return hue_shift(themed, shift);
     } else {
         // RAINBOW: full-spectrum iridescent prismatic rainbow shifted by palette & time!
-        float phase = t * 1.15 + float(u.palette_a) * 0.14 + u.time_sec * 0.08;
-        float3 rb = spectral_rainbow(phase);
+        float phase = t * 1.15 + u.time_sec * 0.08;
+        float3 rb = mix(spectral_rainbow(phase + float(u.palette_a) * 0.14),
+                        spectral_rainbow(phase + float(u.palette_b) * 0.14), u.palette_morph);
         return mix(rb, themed, 0.15);
     }
+}
+
+static inline float3 body_light(float4 w) {
+    return w.x * float3(0.012, 0.65, 0.32) + w.y * float3(0.38, 0.038, 0.28)
+         + w.z * float3(0.014, 0.70, 1.0) + w.w * float3(0.32, 0.41, 0.52);
+}
+
+static inline float3 rim_light(float4 w) {
+    return w.x * float3(1.0, 0.39, 0.045) + w.y * float3(0.96, 0.37, 0.16)
+         + w.z * float3(1.0, 0.015, 0.45) + w.w * float3(1.0, 0.008, 0.004);
 }
 
 static inline float2x2 rot2(float a) {
@@ -174,8 +227,10 @@ kernel void update_particles(
     float seed = pt.vel_seed.w;
 
     float dt = clamp(u.dt_sec, 0.001, 0.05);
+    float4 w = moods(u);
     float inten = clamp(u.intensity, 0.4, 2.2);
-    float speed = (0.85 + u.energy * 1.6 + u.buildup * 1.4) * inten;
+    float speed = (0.80 + u.energy * 1.25 + u.buildup) * sqrt(inten)
+                * dot(w, float4(0.78, 0.48, 1.18, 0.96));
 
     float r = length(p.xy) + 0.001;
     float swirl = (1.3 + u.bass * 2.4 + u.particle_force * 1.5) / (0.45 + r * 0.45);
@@ -189,8 +244,8 @@ kernel void update_particles(
     ) * (0.65 + u.mid * 1.4 + u.high * 1.2);
 
     // Kick, Snare & Hi-Hat percussion shockwave impulses
-    float shock = (u.kick * 2.2 + u.snare * 1.8 + u.drop_flash * 6.5) * inten;
-    float3 radial = normalize(p + float3(0.0001)) * shock;
+    float shock = (u.kick * 2.2 + u.snare * 1.8 + u.drop_flash * 6.5) * beat_gain(w, inten);
+    float3 radial = float3(p.xy / r, -0.45) * (shock + u.particle_accent * 7.0);
     // Snare hits add a crisp tangential snap; hi-hats inject electric micro-jitter
     tangent += float3(-p.y / r, p.x / r, 0.0) * (u.snare * 2.8);
     curl += float3(sin(seed * 97.0 + u.time_sec * 18.0), cos(seed * 73.0 - u.time_sec * 16.0), 0.0) * (u.high * 1.4);
@@ -199,7 +254,12 @@ kernel void update_particles(
     float3 attract = float3(-p.x, -p.y, 0.0) * ((r - target_r) * 0.85);
     float z_flow = -(2.4 + u.energy * 3.8 + u.kick * 3.0);
 
-    v = mix(v, tangent + curl + attract + float3(0.0, 0.0, z_flow), clamp(dt * 4.5, 0.0, 1.0));
+    // Club lifts the spray, Industrial pulls sparks toward the nearest rail.
+    curl.y -= w.z * (u.buildup + u.drop_flash) * 2.0;
+    float2 rail = abs(p.x) > abs(p.y) ? float2(0.0, p.y) : float2(p.x, 0.0);
+    attract.xy -= w.w * rail * 2.8;
+    v = mix(v, (tangent + curl) * (1.0 - 0.78 * w.w) + attract + float3(0.0, 0.0, z_flow),
+            clamp(dt * 4.5, 0.0, 1.0));
     v += radial * dt * 5.0;
     p += v * dt * speed;
 
@@ -240,7 +300,7 @@ vertex FullscreenOut fullscreen_vs(uint vid [[vertex_id]]) {
 // PASS 2: 4K 3D RAYMARCHING + TEMPORAL FEEDBACK TRAILS
 // =========================================================================
 static inline float2 kfold(float2 p, float n) {
-    float a = atan2(p.y, p.x);
+    float a = polar_angle(p);
     float r = length(p);
     float sector = 6.2831853 / max(n, 2.0);
     a = fmod(a + 6.2831853, sector);
@@ -249,7 +309,7 @@ static inline float2 kfold(float2 p, float n) {
 }
 
 static inline float sdf_tunnel(float3 p, constant VjFrame &u) {
-    float twist = p.z * (0.14 + u.mid * 0.08) + u.time_sec * 0.25;
+    float twist = p.z * 0.14 + (p.z - u.cam_z) * u.mid * 0.08 + u.time_sec * 0.25;
     p.xy = rot2(twist) * p.xy;
     p.xy = kfold(p.xy, u.symmetry);
 
@@ -286,7 +346,7 @@ static inline float sdf_fractal(float3 p, constant VjFrame &u) {
     float3 g = p * 1.15 + float3(0.0, 0.0, u.time_sec * 0.5);
     float gyroid = abs(dot(sin(g), cos(g.yzx))) / 1.15 - 0.03;
 
-    return min(crystal, max(gyroid, 1.4 - length(p.xy)));
+    return max(min(crystal, gyroid), 1.4 - length(p.xy));
 }
 
 static inline float sdf_lattice(float3 p, constant VjFrame &u) {
@@ -308,9 +368,9 @@ static inline float sdf_lattice(float3 p, constant VjFrame &u) {
 static inline float sdf_vortex(float3 p, constant VjFrame &u) {
     float3 q = p;
     float r = length(q.xy);
-    float angle = atan2(q.y, q.x);
+    float angle = polar_angle(q.xy);
 
-    float swirl = angle + 2.2 / (r + 0.45) - u.time_sec * (1.2 + u.energy * 0.8) + q.z * 0.35;
+    float swirl = angle + 2.2 / (r + 0.45) - u.time_sec * 1.2 - u.mid * 0.8 + q.z * 0.35;
     float arms = sin(swirl * floor(max(u.symmetry, 3.0))) * (0.25 + u.bass * 0.25);
 
     float3 tq = q;
@@ -332,29 +392,30 @@ static inline float smin(float a, float b, float k) {
 // Scene 4 (Key 5): Bioluminescent Jellyfish & Undulating Tentacle Reef (Organic)
 static inline float sdf_jelly(float3 p, constant VjFrame &u) {
     float3 q = p;
-    // Gentle oceanic drift
-    q.x += sin(q.z * 0.35 + u.time_sec * 0.7) * 0.45;
-    q.y += cos(q.z * 0.28 - u.time_sec * 0.55) * 0.35;
+    // Let the reef pass the camera while the bell drifts in and out of view.
+    // A side view keeps the tentacles visible even at the peak of a contraction.
+    float t = u.time_sec;
+    float3 cell = p - float3(0.42 * sin(0.68 * t), -0.44 + 0.17 * cos(0.72 * t),
+                             u.cam_z + 5.48 + 0.74 * sin(u.cam_z * 0.32));
+    cell.xy = rot2(0.22 * sin(0.72 * t) - 0.15) * cell.xy;
+    cell.yz = rot2(0.24 + 0.12 * cos(0.48 * t)) * cell.yz;
+    float pulse = 1.0 + 0.10 * sin(t * 2.6) + u.kick * 0.12 + u.bass * 0.10 + u.drop_flash * 0.12;
+    float a = polar_angle(cell.xz);
+    float rib = cos(a * 12.0 + cell.y * 1.6 + t * 0.65);
+    float r = length(cell.xz);
+    float skirt = 0.09 * rib + 0.06 * sin(a * 6.0 - t * 2.2);
+    float shell = length(float2(r, cell.y * (1.28 + 0.15 * u.kick))) - 1.18 * pulse;
+    float bell = max(abs(shell - 0.055 * rib * smoothstep(0.1, 1.0, r)) - 0.026, cell.y - skirt);
+    float hem = length(float2(shell - 0.055 * rib, cell.y - skirt)) - 0.036;
+    bell = min(bell, hem);
 
-    float3 cell = q;
-    cell.z = fmod(cell.z + 1000.0, 5.2) - 2.6;
-    cell.xy = rot2(sin(u.time_sec * 0.3 + q.z * 0.2) * 0.4) * cell.xy;
-
-    // Pulsing organic jellyfish bell (hollow rippled dome)
-    float pulse = 1.0 + 0.22 * sin(u.time_sec * 2.6 - q.z * 0.5) + u.kick * 0.26;
-    float r_xy = length(cell.xy);
-    float ang = atan2(cell.y, cell.x);
-    float frill = 0.09 * sin(ang * 8.0 + u.time_sec * 2.0) * smoothstep(0.3, 1.4, r_xy);
-    float bell_r = (1.35 + frill) * pulse;
-    float dome = abs(length(float3(cell.xy, (cell.z + 0.35) * 1.45)) - bell_r) - 0.045;
-    // Cut open bottom of the medusa bell cleanly
-    float bell = max(dome, -(cell.z + 0.65));
-
-    // Flowing sinuous tentacles trailing behind the bell
-    float2 tp = kfold(cell.xy, 7.0);
-    tp.x -= 0.75 + 0.22 * sin(cell.z * 2.2 - u.time_sec * 3.0 + u.mid * 1.5);
-    tp.y += 0.16 * cos(cell.z * 2.8 + u.time_sec * 2.4);
-    float tentacle = max(length(tp) - (0.045 + u.high * 0.03), -(cell.z - 0.25));
+    float h = max(cell.y, 0.0);
+    float2 drift = h * float2(sin(h * 2.15 - t * 1.8 + u.mid), cos(t + h * 2.4)) * (0.08 + 0.085 * u.mid);
+    float2 tp = kfold(cell.xz + drift, 9.0);
+    tp.x -= 0.84 * pulse - h * 0.14 + 0.13 * sin(h * 3.1 - t * 2.5 + 2.0 * u.mid);
+    tp.y += 0.09 * cos(h * 4.5 + t * 2.4);
+    float tentacle = length(tp) - (0.034 + u.high * 0.016) * saturate(1.2 - 0.35 * h);
+    tentacle = max(tentacle, max(-0.28 - cell.y, h - 2.75 - 0.26 * sin(4.0 * a + t)));
 
     // Smooth-blended organic drifting plankton orbs
     float3 orb_p = fmod(q + float3(0.0, sin(u.time_sec * 0.6) * 0.8, 0.0) + 1000.0, 2.6) - 1.3;
@@ -446,7 +507,7 @@ static inline float sdf_laser_stage(float3 p, constant VjFrame &u) {
     float3 lp = q - float3(0.0, 2.35, 0.0);
     lp.xy = rot2(sweep) * lp.xy;
     // Polar fan of 7 crisp laser sheets radiating downward
-    float ang = atan2(lp.y, lp.x);
+    float ang = polar_angle(lp.xy);
     float fan_n = 7.0 + floor(clamp(u.symmetry * 0.5, 0.0, 4.0));
     float sector = 3.1415926 / fan_n;
     float fa = abs(fmod(ang + 6.2831853, sector) - sector * 0.5);
@@ -541,7 +602,8 @@ static inline float sdf_fluxfield(float3 p, constant VjFrame &u) {
 // Scene 11 (Key 12 / \): Deep Space Gravitational Eclipse & Planetary Rings
 static inline float sdf_eclipse(float3 p, constant VjFrame &u) {
     float3 q = p;
-    q.z = fmod(q.z + 1000.0, 8.0) - 4.0;
+    // Approach and recede without flying through the occulting sphere.
+    q.z -= u.cam_z + 5.3 + 0.85 * sin(u.cam_z * 0.28);
 
     // Blazing solar/black-hole corona ring surrounding a pitch-black occulted sphere
     float core_r = 1.15 + u.kick * 0.22 + u.bass * 0.14;
@@ -549,7 +611,7 @@ static inline float sdf_eclipse(float3 p, constant VjFrame &u) {
 
     // Tilted concentric planetary accretion rings orbiting the eclipse
     float3 rq = q;
-    rq.yz = rot2(0.95 + sin(u.time_sec * 0.35) * 0.25) * rq.yz;
+    rq.yz = rot2(0.95 + sin(u.time_sec * 0.35) * 0.25 + u.mid * 0.25) * rq.yz;
     rq.xz = rot2(u.time_sec * 0.45) * rq.xz;
     float r_ring = length(rq.xz);
     float ring1 = length(float2(r_ring - (2.05 + u.bass * 0.25), rq.y)) - (0.032 + u.mid * 0.03);
@@ -591,6 +653,82 @@ static inline float map_world(float3 p, constant VjFrame &u) {
     return mix(d0, d1, u.scene_morph);
 }
 
+// Change the lens continuously before tracing. All four treatments share the
+// same distance field and history, including during a simultaneous world morph.
+static inline float2 shape_lens(float2 uv, float4 w, float hit, constant VjFrame &u) {
+    float r = length(uv);
+    float2 axis = uv / max(0.0001, r);
+    float2 bend = sin(uv.yx * float2(7.0, 5.0) + u.time_sec * float2(0.74, -0.62) + u.mid);
+    float bevel = max(max(abs(axis.x), abs(axis.y)), dot(abs(axis), float2(0.77)));
+    float2 lens = uv * (1.0 + w.w * (bevel - 1.0 + 0.12 * hit));
+    lens += bend * min(r, 0.55) * (0.055 + 0.085 * u.mid)
+          * (w.x * 1.15 + w.y * 0.62 + w.z * 0.17);
+    lens.y += w.y * 0.035 * sin(4.0 * uv.x + u.time_sec * 0.48 + u.mid);
+    lens.x *= 1.0 - w.z * (0.13 * u.drop_flash + 0.07 * hit) * (0.65 - uv.y);
+    return lens;
+}
+
+// The material is evaluated once, at the visible surface. Its fine details
+// follow the world in depth while the broader light follows the pulse history.
+static inline float3 light_surface(float3 p, float2 lens, float4 w, float depth,
+                                  float glow, float wire, float hit, float low, float high,
+                                  constant VjFrame &u) {
+    float wave = sample_pulse_ring(depth * 1.25, u);
+    float a = polar_angle(p.xy);
+    float phase = u.time_sec * 0.32;
+    float3 pigment = palette(depth * 0.065 + sin(a) * 0.22 + phase * 0.23 + wave * 0.11, u);
+    float3 base = body_light(w);
+    float3 rim = rim_light(w);
+    float3 diffuse = base * (0.58 + 0.45 * pigment) + pigment * (0.070 - w.w * 0.045);
+    float3 sheen = mix(rim, pigment, 0.20 - w.w * 0.15);
+    float3 color = float3(0.0);
+    float lift = 0.14 + low * 0.86;
+    float spec = 0.16 + high * 0.84;
+    float lit = 0.56 + 0.72 * wave;
+
+    if (w.x > 0.0) {
+        // Branch pairs grow off each stem. A travelling amber front catches their tips.
+        float along = p.z * 0.42 - phase + 0.15 * sin(3.0 * a + phase);
+        float across = a * (12.0 / 6.2831853) + 0.19 * sin(along * 3.0 + a * 4.0 + u.mid);
+        float stem = abs(fract(across) - 0.5);
+        float branch = abs(fract(along + stem * (1.65 + 0.4 * u.mid)) - 0.5);
+        float vein = exp2(-30.0 * stem) + exp2(-38.0 * branch - 3.5 * stem);
+        float sap = smoothstep(0.55, 1.0, sin(5.0 * along - u.time_sec * 1.5 + wave));
+        color += w.x * (diffuse * glow * lift * lit * (0.46 + vein * 2.6)
+                      + sheen * wire * spec * (0.016 + vein * (0.24 + sap * 4.8)));
+    }
+    if (w.y > 0.0) {
+        float silk = 0.5 + 0.5 * sin(p.x * 2.3 + p.z * 0.68 + sin(p.y * 2.0 + phase + u.mid) * 1.7);
+        float copper = silk * silk * silk;
+        color += w.y * (diffuse * glow * (0.22 + lift) * (0.28 + 0.62 * silk)
+                      + sheen * spec * (wire * (0.045 + 0.72 * copper) + glow * copper * 0.12));
+    }
+    if (w.z > 0.0) {
+        // A pair of moving rig lights below the frame. Perspective opens on the drop.
+        float height = 0.63 - lens.y + 0.11 * sin(phase * 2.0) + 0.08 * u.buildup;
+        float angle = polar_angle(float2(max(0.025, height), abs(lens.x) - 0.36 - 0.12 * sin(phase)));
+        float fan = angle * (6.8 - 1.65 * u.drop_flash) + 0.31 * sin(phase * 1.9 + u.mid);
+        float beam = abs(fract(fan) - 0.5);
+        float cone = smoothstep(0.0, 0.42, height) * (1.0 - smoothstep(1.04, 1.48, abs(angle)));
+        float rise = 0.5 + 0.5 * sin(9.0 * height - u.time_sec * 3.6 + 0.18 * depth);
+        float rays = cone * (exp2(-beam * 76.0) + 0.08 * exp2(-beam * 14.0))
+                   * (0.06 + 0.22 * lift + high * 0.34 + u.drop_flash) * (0.20 + rise)
+                   * (0.40 + 0.60 * smoothstep(1.5, 5.0, depth));
+        float3 laser = mix(base, rim, 0.5 + 0.5 * sin(3.14159265 * fan));
+        color += w.z * (diffuse * glow * lift * lit * (0.08 + 0.37 * rise)
+                      + sheen * wire * spec * (0.016 + 0.68 * (1.0 - rise)) + laser * rays * (1.0 + hit));
+    }
+    if (w.w > 0.0) {
+        float slab = abs(fract(p.z * 0.58 + 0.15 * hit) - 0.5);
+        float cut = abs(fract(p.y * 1.48 + 0.18 * hit) - 0.5);
+        float slit = exp2(-68.0 * min(slab, cut)) * (0.15 + hit + 0.3 * high);
+        float steel = smoothstep(0.12, 0.35, slab) * (0.036 + 0.28 * slab);
+        color += w.w * (diffuse * (glow * lift + wire * spec) * steel
+                      + sheen * slit * (wire + 0.42 * glow) * 1.8);
+    }
+    return color;
+}
+
 fragment float4 raymarch_fs(
     FullscreenOut in [[stage_in]],
     constant VjFrame &u [[buffer(0)]],
@@ -598,99 +736,81 @@ fragment float4 raymarch_fs(
 ) {
     constexpr sampler lin(address::clamp_to_edge, filter::linear);
 
-    float2 res = max(float2(u.width, u.height), float2(1.0));
-    float2 uv = (in.uv - 0.5) * float2(res.x / res.y, 1.0);
+    float4 w = moods(u);
+    float gain = beat_gain(w, u.intensity);
+    float hit = min(1.55, (u.kick + 0.72 * u.drop_flash) * gain);
+    float bass = max(u.bass, dot(float2(u.bands[0], u.bands[1]), float2(0.65, 0.35)));
+    float treble = 0.54 * u.mid + 0.74 * u.high + 0.44 * u.snare;
+    float gate = audio_gate(u);
+    if (gate <= 0.0 || u.blackout >= 0.999) return float4(0.0, 0.0, 0.0, 1.0);
 
-    // Optional live screen-space Kaleidoscope Mirror FX ([K] key: 1=4x, 2=6x, 3=8x folds!)
-    uint k_idx = (u.fx_flags >> 8u) & 0xFu;
-    if (k_idx > 0u) {
-        float k_folds = (k_idx == 1u) ? 4.0 : ((k_idx == 2u) ? 6.0 : 8.0);
-        uv = rot2(u.time_sec * 0.14) * uv;
-        uv = kfold(uv, k_folds);
-    }
-
+    float2 uv = (in.uv - 0.5) * float2(u.width / max(u.height, 1.0), 1.0);
+    uint k = (u.fx_flags >> 8u) & 0xFu;
+    if (k > 0u) uv = kfold(rot2(u.time_sec * 0.14) * uv, 2.0 + 2.0 * float(k));
     uv = rot2(u.cam_roll) * uv;
-    float fov = 1.15 - u.kick * 0.14 - u.drop_flash * 0.18;
-
+    float2 lens = shape_lens(uv, w, hit, u);
     float3 ro = float3(u.cam_x, u.cam_y, u.cam_z);
-    float3 rd = normalize(float3(uv, fov));
+    float3 rd = normalize(float3(lens, focal_length(u, w)));
 
-    float t = 0.0;
-    float3 accum = float3(0.0);
-    float inten = clamp(u.intensity, 0.4, 2.2);
+    // Accumulate density near tangencies. Evaluate the palette and pulse once
+    // per pixel rather than twice per step, keeping room for simultaneous morphs.
+    float t = 0.34;
+    float glow = 0.0;
+    float wire = 0.0;
+    float depth = 0.0;
+    float weight = 0.0;
+    float transmission = 1.0;
+    for (int i = 0; i < 48; i++) {
+        float d = abs(map_world(ro + rd * t, u));
+        float nearFade = smoothstep(0.34, 1.10, t) * transmission;
+        float density = saturate(1.0 - d * (4.8 - w.y * 1.65));
+        density *= density * nearFade;
+        float fine = 0.014 / (0.014 + d);
+        glow += density;
+        wire += fine * fine * nearFade;
+        float influence = density * fine * fine;
+        depth += t * influence;
+        weight += influence;
+        // Fade the last sample across the surface instead of adding a whole
+        // extra step as the eye moves. This suppresses false contour bands.
+        transmission *= smoothstep(0.0015, 0.013, d);
+        if (transmission < 0.01) break;
+        t += min(d * 0.82, 0.92);
+        if (t > 24.0) break;
+    }
+    depth /= max(0.0001, weight);
+    float low = min(1.55, 0.65 * bass + hit * 0.58 + u.drop_flash * 0.45);
+    float high = min(1.5, treble + 0.17 * low);
+    float fog = exp2(-depth * 0.155);
+    glow = fog * glow * glow / (90.0 + glow * glow) * 2.25;
+    wire = fog * wire * wire / (8.0 + wire * wire) * 3.1;
+    float3 current = light_surface(ro + rd * depth, lens, w, depth, glow, wire, hit, low, high, u);
 
-    // Frequency-split synesthesia:
-    //   - Vocals / Mids / Highs -> razor-thin crisp neon wireframe lines (no bloom!)
-    //   - Kick / Sub-Bass       -> big volumetric body glow, expansion & bass-gated bloom
-    //   - True Silence          -> pure pitch black
-    float sub_hit = u.bands[0] * 0.65 + u.bands[1] * 0.35;
-    float vocal_hi = u.mid * 0.65 + u.high * 0.55 + u.snare * 0.45;
-    float low_signal = max(sub_hit, max(u.bass * 0.90, max(u.kick, u.drop_flash)));
-    float any_signal = max(low_signal, vocal_hi * 0.85);
-
-    // Responsive gates: quiet kicks & vocals come through crisply; true silence drops to black
-    float master_gate = smoothstep(0.035, 0.16, any_signal);
-    float low_gate    = smoothstep(0.045, 0.24, low_signal);
-    float line_gate   = smoothstep(0.035, 0.18, max(vocal_hi, low_signal * 0.75));
-
-    float kick_big    = low_gate * pow(clamp(u.kick * 0.85 + sub_hit * 0.60 + u.drop_flash * 0.80, 0.0, 1.5), 1.45);
-    float snare_flash = pow(clamp(u.snare, 0.0, 1.0), 1.35);
-    float vocal_line  = line_gate * clamp(0.18 + u.mid * 0.75 + u.high * 0.65 + snare_flash * 0.55, 0.0, 1.35);
-
-    float vol_scale  = (0.65 + 0.35 * inten);
-    float line_scale = (0.72 + 0.28 * inten);
-
-    if (master_gate > 0.002) {
-        for (int i = 0; i < 48; i++) {
-            float3 p = ro + rd * t;
-            float d = map_world(p, u);
-
-            // Sample historical musical pulse by ray depth so beats visibly travel through 3D space
-            float wave_pulse = sample_pulse_ring(t * 1.25, u);
-            float wave_boost = 0.42 + pow(clamp(wave_pulse * 1.20, 0.0, 1.5), 1.35) * 1.35;
-
-            float color_t = t * 0.075 + atan2(p.y, p.x) * 0.08 + u.time_sec * 0.10 + u.bands[i & 7] * 0.16 + wave_pulse * 0.22;
-            float3 col = palette(color_t, u);
-            float3 hi_col = mix(palette(color_t + 0.38, u), float3(0.95, 0.97, 1.0), 0.18 + snare_flash * 0.30);
-
-            // 1. RAZOR-THIN WIREFRAME LINES (synced to vocals, mids, snares & highs — kept below bloom threshold!)
-            float thin_wire = 0.0024 / (0.014 + abs(d) * 58.0);
-            accum += hi_col * thin_wire * vocal_line * line_scale * (0.65 + 0.45 * wave_pulse) * exp(-t * 0.085);
-
-            // 2. BIG VOLUMETRIC BODY GLOW (synced to kick drum & low-end bass!)
-            float wide_glow = 0.0085 / (0.058 + abs(d) * 11.5);
-            accum += col * wide_glow * kick_big * wave_boost * vol_scale * exp(-t * 0.095);
-
-            if (d < 0.004) {
-                float rim = pow(clamp(1.0 - float(i) / 48.0, 0.0, 1.0), 2.4);
-                // Crisp specular wireframe rim on vocals/snares + warm body fill on kicks
-                accum += hi_col * rim * line_gate * (0.14 + vocal_line * 0.36 + snare_flash * 0.50);
-                accum += col * rim * kick_big * wave_boost * 0.35;
-                break;
-            }
-            t += clamp(d * 0.78, 0.03, 0.85);
-            if (t > 24.0) break;
-        }
+    // Keep the occulted disk dark while letting the foreground orbit pass.
+    float eclipse = mix(float(u.scene_a == 11u), float(u.scene_b == 11u), u.scene_morph);
+    if (eclipse > 0.0) {
+        float3 center = float3(-ro.xy, 5.3 + 0.85 * sin(u.cam_z * 0.28));
+        float radius = 1.15 + u.kick * 0.22 + u.bass * 0.14;
+        float limb = length(cross(center, rd)) - radius;
+        float foreground = 1.0 - smoothstep(0.0, 0.3, depth - dot(center, rd) + radius + 0.20);
+        float disk = 1.0 - smoothstep(-0.11, 0.03, limb);
+        current *= 1.0 - eclipse * (1.0 - foreground) * disk;
+        current += eclipse * rim_light(w) * exp2(-abs(limb) * 26.0) * (0.22 + low + high);
     }
 
-    float3 current_col = accum;
-
-    float2 fb_uv = in.uv - 0.5;
-    uint fx_warp_rm = u.fx_flags & 0xFu;
-    bool heavy_spiral = (fx_warp_rm == 3u);
-    float zoom = 1.0 - (heavy_spiral ? (0.024 + u.kick * 0.036 + u.drop_flash * 0.042) : (0.008 + u.kick * 0.026 + u.drop_flash * 0.032));
-    float spin = heavy_spiral ? (0.65 + u.mid * 0.85 + u.snare * 0.90) : (0.12 + u.mid * 0.24 + u.snare * 0.42);
-    fb_uv = rot2(u.dt_sec * spin * (u.scene_a == 3u ? -1.0 : 1.0)) * (fb_uv * zoom) + 0.5;
-    float3 prev_col = prev_hdr.sample(lin, fb_uv).rgb;
-
-    float hit_energy = clamp(u.kick * 0.55 + u.snare * 0.30 + master_gate * 0.25, 0.0, 1.0);
-    float fb_decay = heavy_spiral ? mix(0.76, 0.91, hit_energy) : mix(0.60, 0.80, hit_energy);
-    float fb_amt = heavy_spiral
-        ? clamp(0.62 + u.feedback * 0.20, 0.45, 0.78) * mix(0.45, 1.0, master_gate)
-        : clamp(u.feedback * 0.44, 0.12, 0.38) * mix(0.32, 1.0, master_gate);
-    float3 blended = mix(current_col, prev_col * fb_decay, fb_amt) + current_col * 0.24;
-
-    return float4(clamp(blended, 0.0, 2.4), 1.0);
+    // Frame-rate independent history with separate persistence for each mood.
+    bool spiral = (u.fx_flags & 0xFu) == 3u;
+    float dt = clamp(u.dt_sec, 0.001, 0.05);
+    float spin = (spiral ? 0.76 : 0.10) + 0.18 * u.mid + 0.22 * u.snare;
+    float pull = (spiral ? 1.12 : 0.32) + hit * 0.85;
+    float2 fb_uv = rot2(dt * spin) * ((in.uv - 0.5) * (1.0 - dt * pull)) + 0.5;
+    current = finite_light(current);
+    float3 prev = finite_light(prev_hdr.sample(lin, fb_uv).rgb);
+    float hold = dot(w, float4(0.53, 0.89, 0.38, 0.13)) + (u.feedback - 0.55) * 0.16;
+    if (spiral) hold = mix(hold, 0.89, 0.58);
+    hold = pow(clamp(hold, 0.08, 0.93), 60.0 * dt);
+    float3 blended = mix(current, prev, hold) + current * (0.075 * hold);
+    return float4(blended * gate, 1.0);
 }
 
 // =========================================================================
@@ -717,15 +837,17 @@ vertex ParticleOut particle_vs(
     float z = max(p.z, 0.2);
 
     float aspect = max(u.width, 1.0) / max(u.height, 1.0);
-    float fov = 1.15 - u.kick * 0.14 - u.drop_flash * 0.18;
+    float4 w = moods(u);
+    float fov = focal_length(u, w);
 
     float2 ndc;
     ndc.x = (xy.x * fov) / (z * aspect);
     ndc.y = -(xy.y * fov) / z;
 
     float band = u.bands[vid & 7u];
-    float scale_factor = max(u.height, 720.0) / 1080.0;
-    float size = (5.0 + 18.0 * fract(seed * 5.7) + band * 14.0 + u.kick * 12.0) * (3.2 / (z + 0.6)) * scale_factor;
+    float scale_factor = u.height / 1080.0;
+    float size = (3.0 + 10.0 * fract(seed * 5.7) + band * 6.0 + u.kick * 4.0)
+               * (3.2 / (z + 0.6)) * scale_factor * sqrt(u.zoom);
 
     ParticleOut out;
     out.position = float4(ndc, 0.0, 1.0);
@@ -738,18 +860,27 @@ vertex ParticleOut particle_vs(
         ? max(u.kick, u.bass * 0.85)
         : ((role <= 4u) ? max(u.snare, u.mid * 0.72) : max(u.high, band * 0.90));
     float all_sig = max(u.bands[0] * 0.65 + u.bands[1] * 0.35, max(u.kick, max(u.mid * 0.75, max(u.high * 0.80, u.drop_flash))));
-    float p_gate = smoothstep(0.04, 0.20, max(perc_drive, all_sig * 0.60));
+    float p_gate = max(0.40 * audio_gate(u), smoothstep(0.04, 0.20, max(perc_drive, all_sig * 0.60)));
+    float accent = u.particle_accent;
     float p_pump = 0.18 + pow(clamp(perc_drive * 0.95 + u.drop_flash * 0.65, 0.0, 1.4), 1.35);
+    // Reveal more seeds progressively without respawning or changing the particle budget.
+    float activity = 0.17 + 0.24 * u.intensity + 0.42 * accent + 0.20 * u.drop_flash;
+    float visible = 1.0 - smoothstep(activity - 0.10, activity + 0.10, seed);
     // High/vocal particles stay pinpoint crisp; bass/kick particles swell big & dramatic
     float size_boost = (role <= 1u)
         ? (0.75 + u.kick * 0.95 + u.bass * 0.55)
         : ((role <= 4u) ? (0.42 + u.snare * 0.50) : (0.32 + u.high * 0.55));
-    out.point_size = clamp(size * size_boost * (0.48 + 0.55 * p_gate), 1.5, 38.0);
+    out.point_size = clamp(size * size_boost * (0.48 + 0.55 * p_gate + 0.64 * accent), 1.0, 32.0);
     float3 base_col = palette(float(role) / 8.0 + seed * 0.65 + u.time_sec * 0.14 + band * 0.22, u);
     float spark = (role >= 5u) ? clamp(u.high * 0.50, 0.0, 0.55) : ((role >= 2u) ? clamp(u.snare * 0.40, 0.0, 0.45) : 0.0);
-    out.color = mix(base_col, float3(1.0, 0.98, 0.95), spark) * p_pump * (0.50 + u.drop_flash * 0.55);
-    float fade = smoothstep(0.0, 0.2, life) * smoothstep(1.0, 0.7, life) * smoothstep(17.5, 11.0, z) * smoothstep(0.25, 0.8, z);
-    out.alpha = fade * p_gate * (0.10 + 0.32 * perc_drive + 0.14 * band);
+    float3 light = role <= 1u ? body_light(w) : rim_light(w);
+    float3 tinted = mix(light, base_col, 0.40 - 0.22 * w.w);
+    out.color = mix(tinted, float3(1.0, 0.98, 0.95), spark) * (p_pump + accent)
+              * (0.68 + u.drop_flash * 0.55);
+    float fade = smoothstep(0.0, 0.2, life) * (1.0 - smoothstep(0.7, 1.0, life))
+               * (1.0 - smoothstep(11.0, 17.5, z)) * smoothstep(0.25, 0.8, z);
+    out.alpha = visible * fade * p_gate * (0.10 + 0.32 * perc_drive + 0.14 * band + 0.22 * accent);
+    if (out.alpha <= 0.0 || u.blackout >= 0.999) out.position.w = -1.0;
     return out;
 }
 
@@ -766,27 +897,22 @@ fragment float4 particle_fs(
 }
 
 // =========================================================================
-// PASS 4: 4K COMPOSITE, BLOOM, CHROMATIC ABERRATION, ACES & SPECTRUM RIBBON
+// PASS 4: Full-resolution effects and separate display / capture transforms
 // =========================================================================
-static inline float3 aces_tonemap(float3 x) {
-    const float a = 2.51;
-    const float b = 0.03;
-    const float c = 2.43;
-    const float d = 0.59;
-    const float e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+// A single scale factor for RGB keeps the hue as a peak enters the shoulder.
+// Reference black stays at zero. Only highlights use the extra display range.
+static inline float3 tone_map(float3 rgb, float headroom) {
+    float peak = max(rgb.r, max(rgb.g, rgb.b));
+    float over = max(peak - 0.8, 0.0);
+    float shoulder = over / (over + 2.0);
+    float scale = peak / (0.032 + peak * (0.78 + peak));
+    scale += (clamp(headroom, 1.0, 4.0) - 1.0) * shoulder * shoulder / max(0.001, peak);
+    return rgb * scale;
 }
 
-static inline float sd_rounded_box(float2 p, float2 b, float r) {
-    float2 q = abs(p) - b + r;
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
-}
-
-fragment float4 composite_fs(
-    FullscreenOut in [[stage_in]],
-    constant VjFrame &u [[buffer(0)]],
-    texture2d<float, access::sample> hdr [[texture(0)]]
-) {
+static inline float3 composite(FullscreenOut in, constant VjFrame &u,
+                                texture2d<float, access::sample> hdr, float headroom) {
+    if (u.blackout >= 0.999) return float3(0.0);
     constexpr sampler lin(address::clamp_to_edge, filter::linear);
 
     float2 uv = in.uv;
@@ -825,8 +951,8 @@ fragment float4 composite_fs(
     float dist = length(from_center);
 
     // Stackable FX 4: Tri-Axis Prism Split Refraction (fx_warp == 2)
-    float ca_mul = (fx_warp == 2u) ? 2.6 : 1.0;
-    float ca = (0.002 + u.chromatic * 0.014 + u.drop_flash * 0.018) * dist * ca_mul;
+    float ca_mul = (fx_warp == 2u) ? 4.2 : 1.0;
+    float ca = (0.0006 + u.chromatic * 0.0024 + u.drop_flash * 0.005) * dist * ca_mul;
     float2 dir = (dist > 0.0001) ? (from_center / dist) : float2(0.0);
 
     float r = hdr.sample(lin, uv + dir * ca).r;
@@ -848,86 +974,60 @@ fragment float4 composite_fs(
         col = col * 0.35 + edge;
     }
 
-    // Bass-locked bloom: near zero on vocals/highs (keeping thin wireframe surgical),
-    // swelling richly when kick drum & sub-bass hit!
-    float low_bloom_drive = smoothstep(0.18, 0.85, max(u.kick, u.bass * 0.85 + u.drop_flash));
-    float bloom_rad = 3.0 + low_bloom_drive * 5.5;
-    float3 bloom = float3(0.0);
-    if (low_bloom_drive > 0.01) {
+    // RT can bloom a quiet line. Without it, only the low end drives the halo.
+    float4 w = moods(u);
+    float rt = clamp(u.bloom_gain, 1.0, 2.0);
+    float drive = smoothstep(0.12, 0.88, max(u.kick, u.bass * 0.85 + u.drop_flash));
+    drive = max(drive, (rt - 1.0) * 0.68);
+    if (drive > 0.01) {
+        float radius = (1.5 + 2.5 * drive + 4.0 * w.y) * max(0.5, u.height / 1080.0);
+        float3 bloom = float3(0.0);
         for (int i = 0; i < 8; i++) {
             float ang = float(i) * 0.78539816;
-            float2 off = float2(cos(ang), sin(ang)) * texel * bloom_rad;
+            float2 off = float2(cos(ang), sin(ang)) * texel * radius * ((i & 1) ? 1.0 : 0.5);
             float3 s = hdr.sample(lin, uv + off).rgb;
-            bloom += max(s - 1.15, 0.0);
+            bloom += s * smoothstep(0.06, 0.72, max(s.r, max(s.g, s.b)));
         }
-        col += (bloom / 8.0) * (low_bloom_drive * 0.26);
+        col += bloom * (drive * rt * (0.035 + 0.022 * w.y - 0.015 * w.w));
     }
-    col += palette(u.time_sec * 0.4, u) * u.drop_flash * 0.12 * (1.0 - dist * 0.6);
+    float2 centered = (uv - 0.5) * float2(u.width / max(u.height, 1.0), 1.0);
+    float front = abs(length(centered) - (1.0 - u.drop_flash) * 0.95);
+    col += rim_light(w) * u.drop_flash * exp2(-front * 30.0) * (0.34 + w.z * 0.85);
 
-    // Deep club vignette into pitch black edges (computed on screen UV so tile grid stays crisp)
-    float sdist = length(in.uv - 0.5);
-    float vig = 1.0 - sdist * sdist * 0.72;
-    col *= clamp(vig, 0.15, 1.0);
+    float2 screen = in.uv - 0.5;
+    col *= 1.0 - dot(screen, screen) * 0.94;
 
-    // Deep darkroom exposure + ACES tonemap with rich black contrast
-    col = aces_tonemap(col * 0.85);
-    col = pow(col, float3(1.12));
-
-    // Stackable FX 6: Beat Strobe / Invert Punch (fx_strobe == 1 Strobe, 2 Invert)
+    // Only the explicit strobe mode introduces a periodic gate.
+    float invert = saturate(u.invert_pulse);
     if (fx_strobe == 1u) {
-        float strobe_hit = smoothstep(0.55, 0.98, max(u.kick, max(u.snare * 0.95, u.drop_flash)));
-        float gate = step(0.5, fract(u.time_sec * 16.0));
-        col += palette(u.time_sec * 0.5, u) * strobe_hit * gate * 0.42;
+        float pulse = smoothstep(0.55, 0.98, max(u.kick, max(u.snare * 0.95, u.drop_flash)));
+        col += palette(u.time_sec * 0.5, u) * pulse * step(0.5, fract(u.time_sec * 16.0)) * 0.42;
     } else if (fx_strobe == 2u) {
-        float inv_hit = smoothstep(0.50, 0.95, max(u.snare, max(u.drop_flash, u.kick * 0.92)));
-        col = mix(col, 1.0 - col, inv_hit * 0.85);
+        float punch = smoothstep(0.50, 0.95, max(u.snare, max(u.drop_flash, u.kick * 0.92)));
+        invert = max(invert, punch * 0.85);
     }
 
-    col *= clamp(1.0 - u.blackout, 0.0, 1.0);
+    col = tone_map(max(col, 0.0), headroom);
+    col = mix(col, 1.0 - saturate(col), invert);
+    return col * saturate(1.0 - u.blackout);
+}
 
-    // Floating live 8-band GPU FFT spectrum + scrolling Energy Pulse Trace curve above HUD dock
-    if (u.hud_visible != 0u) {
-        float2 px = in.uv * float2(u.width, u.height);
-        float scale = max(u.height / 1080.0, 0.85);
-        float bottom_pad = 166.0 * scale;
+fragment float4 composite_fs(
+    FullscreenOut in [[stage_in]],
+    constant VjFrame &u [[buffer(0)]],
+    constant float &headroom [[buffer(1)]],
+    texture2d<float, access::sample> hdr [[texture(0)]]
+) {
+    return float4(composite(in, u, hdr, headroom), 1.0);
+}
 
-        // Left half: 8-band FFT spectrum
-        float eq_w = 180.0 * scale;
-        float eq_h = 46.0 * scale;
-        float2 eq_center = float2(u.width * 0.5 - 155.0 * scale, u.height - bottom_pad);
-        float2 local_eq = px - eq_center;
-        if (abs(local_eq.x) < eq_w * 0.55 && abs(local_eq.y) < eq_h) {
-            float bar_step = eq_w / 8.0;
-            for (int i = 0; i < 8; i++) {
-                float bx = -eq_w * 0.5 + (float(i) + 0.5) * bar_step;
-                float bh = clamp(u.bands[i], 0.08, 1.35) * 32.0 * scale;
-                float2 bc = float2(bx, 16.0 * scale - bh * 0.5);
-                float db = sd_rounded_box(local_eq - bc, float2(bar_step * 0.30, bh * 0.5), 2.5 * scale);
-                float bm = smoothstep(1.5, -1.5, db);
-                float3 bcol = palette(float(i) / 8.0 + u.time_sec * 0.12, u);
-                col = mix(col, bcol * 1.10, bm * 0.88);
-            }
-        }
-
-        // Right half: Live scrolling musical Energy Pulse Trace (past 1.0s left -> newest right)
-        float tr_w = 270.0 * scale;
-        float tr_h = 38.0 * scale;
-        float2 tr_center = float2(u.width * 0.5 + 100.0 * scale, u.height - bottom_pad);
-        float2 local_tr = px - tr_center;
-        if (abs(local_tr.x) <= tr_w * 0.5 && abs(local_tr.y) <= tr_h * 0.65) {
-            float nx = (local_tr.x + tr_w * 0.5) / tr_w; // 0 = oldest, 1 = now
-            float age = (1.0 - nx) * 30.0;
-            float val = clamp(sample_pulse_ring(age, u), 0.0, 1.3);
-            float curve_y = 16.0 * scale - val * 28.0 * scale;
-            float dist_line = abs(local_tr.y - curve_y);
-            float line_m = smoothstep(2.4 * scale, 0.6 * scale, dist_line);
-            float fill_m = (local_tr.y > curve_y && local_tr.y <= 16.0 * scale)
-                ? smoothstep(16.0 * scale, curve_y, local_tr.y) * 0.32
-                : 0.0;
-            float3 tcol = palette(nx * 0.5 + u.time_sec * 0.12, u);
-            col = mix(col, tcol * 1.2, clamp(line_m * 0.95 + fill_m, 0.0, 1.0));
-        }
-    }
-
-    return float4(col, 1.0);
+fragment float4 record_fs(
+    FullscreenOut in [[stage_in]],
+    constant VjFrame &u [[buffer(0)]],
+    texture2d<float, access::sample> hdr [[texture(0)]]
+) {
+    // BGRA8Unorm has no hardware transfer function. Encode SDR explicitly.
+    float3 rgb = composite(in, u, hdr, 1.0);
+    float3 sdr = select(12.92 * rgb, 1.055 * pow(rgb, float3(1.0 / 2.4)) - 0.055, rgb > 0.0031308);
+    return float4(sdr, 1.0);
 }

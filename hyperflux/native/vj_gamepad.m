@@ -1,6 +1,7 @@
 // Native macOS Bluetooth Game Controller support via GameController.framework.
-// Works out of the box with PlayStation DualSense / DS4, Xbox Wireless, Switch Pro, and 8BitDo.
-// Supports hot-plugging while Hyperflux is running.
+// Delivers raw clamped analog axes (no native dead zone; Blood owns filtering)
+// and button bitmasks (held/pressed/released/connected) into VjInput.
+// Supports hot-plugging and clean disconnect/reconnect reset while Hyperflux runs.
 
 #include "vj_abi.h"
 
@@ -15,28 +16,17 @@ static struct {
     id connectObs;
     id disconnectObs;
 
-    // Previous frame button states for crisp edge-triggered actions
-    BOOL prevA;
-    BOOL prevB;
-    BOOL prevX;
-    BOOL prevY;
-    BOOL prevL1;
-    BOOL prevR1;
-    BOOL prevDpadL;
-    BOOL prevDpadR;
-    BOOL prevDpadU;
-    BOOL prevDpadD;
-    BOOL prevR3;
-    BOOL prevMenu;
-    BOOL prevR2Fire;
+    uint32_t prevHeld;
+    BOOL justConnected;
+    BOOL swapPendingDisconnect;
     BOOL started;
 } g_pad;
 
-static float apply_deadzone(float v, float dz) {
-    float a = fabsf(v);
-    if (a <= dz) return 0.0f;
-    float scaled = (a - dz) / (1.0f - dz);
-    return (v < 0.0f) ? -scaled : scaled;
+static float clampf_unit(float v, float lo, float hi) {
+    if (!isfinite(v)) return 0.0f;
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
 }
 
 static void pick_active_controller(void) {
@@ -44,9 +34,23 @@ static void pick_active_controller(void) {
     for (GCController *c in list) {
         if (c.extendedGamepad) {
             if (g_pad.active != c) {
+                if (g_pad.active != nil) {
+                    // Emit one connected=0 frame so Blood clears stale holds/axes on direct pad swap.
+                    g_pad.swapPendingDisconnect = YES;
+                }
                 g_pad.active = c;
+                g_pad.justConnected = YES;
                 NSString *name = c.vendorName ? c.vendorName : @"Bluetooth Controller";
-                fprintf(stderr, "hyperflux: Gamepad connected -> %s\n", name.UTF8String);
+                BOOL hasShare = NO;
+                if (@available(macOS 12.0, *)) {
+                    hasShare = (c.physicalInputProfile.buttons[GCInputButtonShare] != nil);
+                }
+                BOOL hasHome = NO;
+                if (@available(macOS 11.0, *)) {
+                    hasHome = (c.extendedGamepad.buttonHome != nil);
+                }
+                fprintf(stderr, "hyperflux: Gamepad connected -> %s (share=%d home=%d)\n",
+                        name.UTF8String, hasShare ? 1 : 0, hasHome ? 1 : 0);
             }
             return;
         }
@@ -54,13 +58,19 @@ static void pick_active_controller(void) {
     if (g_pad.active) {
         fprintf(stderr, "hyperflux: Gamepad disconnected\n");
         g_pad.active = nil;
+        g_pad.justConnected = NO;
+        g_pad.swapPendingDisconnect = NO;
     }
 }
 
 void vj_gamepad_start(void) {
     if (g_pad.started) return;
     @autoreleasepool {
-        memset(&g_pad, 0, sizeof(g_pad));
+        g_pad.active = nil;
+        g_pad.connectObs = nil;
+        g_pad.disconnectObs = nil;
+        g_pad.prevHeld = 0u;
+        g_pad.justConnected = NO;
         g_pad.started = YES;
 
         // Allow receiving controller input even if window briefly loses focus during setup
@@ -91,111 +101,102 @@ void vj_gamepad_start(void) {
 
 void vj_gamepad_poll(
     VjInput *io_input,
-    float dt_sec,
-    float *out_roll_rate,
-    float *out_analog_blackout,
     char *out_name,
     uint32_t name_cap
 ) {
-    if (out_roll_rate) *out_roll_rate = 0.0f;
-    if (out_analog_blackout) *out_analog_blackout = 0.0f;
     if (out_name && name_cap > 0) out_name[0] = '\0';
-    if (!io_input || !g_pad.started) return;
+    if (!io_input) return;
+
+    io_input->lx = 0.0f;
+    io_input->ly = 0.0f;
+    io_input->rx = 0.0f;
+    io_input->ry = 0.0f;
+    io_input->lt = 0.0f;
+    io_input->rt = 0.0f;
+    io_input->held = 0u;
+    io_input->pressed = 0u;
+    io_input->released = 0u;
+    io_input->connected = 0u;
+
+    if (!g_pad.started) return;
 
     @autoreleasepool {
         if (!g_pad.active || !g_pad.active.extendedGamepad) {
             pick_active_controller();
         }
+        if (g_pad.swapPendingDisconnect) {
+            g_pad.swapPendingDisconnect = NO;
+            if (g_pad.prevHeld != 0u) {
+                io_input->released = g_pad.prevHeld;
+                g_pad.prevHeld = 0u;
+            }
+            return;
+        }
         GCController *ctrl = g_pad.active;
         if (!ctrl || !ctrl.extendedGamepad) {
+            if (g_pad.prevHeld != 0u) {
+                io_input->released = g_pad.prevHeld;
+                g_pad.prevHeld = 0u;
+            }
             return;
         }
         GCExtendedGamepad *gp = ctrl.extendedGamepad;
 
-        io_input->flags |= 128u; // bit 7 = pad_connected
+        io_input->connected = 1u;
         if (out_name && name_cap > 0) {
             NSString *name = ctrl.vendorName ? ctrl.vendorName : @"Gamepad";
             snprintf(out_name, name_cap, "%s", name.UTF8String);
         }
 
-        // --- Left Analog Stick: Smooth 3D Camera Steering ---
-        float lx = apply_deadzone(gp.leftThumbstick.xAxis.value, 0.12f);
-        float ly = apply_deadzone(gp.leftThumbstick.yAxis.value, 0.12f);
-        if (lx != 0.0f || ly != 0.0f) {
-            io_input->pointer_x = lx;
-            io_input->pointer_y = -ly; // push stick up = steer up cleanly
-            io_input->flags |= 1u;     // pointer_active
+        // Raw clamped sticks [-1, 1], +X right, +Y up (Blood owns the 15% radial dead zone)
+        io_input->lx = clampf_unit(gp.leftThumbstick.xAxis.value, -1.0f, 1.0f);
+        io_input->ly = clampf_unit(gp.leftThumbstick.yAxis.value, -1.0f, 1.0f);
+        io_input->rx = clampf_unit(gp.rightThumbstick.xAxis.value, -1.0f, 1.0f);
+        io_input->ry = clampf_unit(gp.rightThumbstick.yAxis.value, -1.0f, 1.0f);
+
+        // Raw clamped triggers [0, 1] (Blood owns trigger dead zone / filtering)
+        io_input->lt = clampf_unit(gp.leftTrigger.value, 0.0f, 1.0f);
+        io_input->rt = clampf_unit(gp.rightTrigger.value, 0.0f, 1.0f);
+
+        // Raw button bitmask (bits 0..15)
+        uint32_t held = 0u;
+        if (gp.buttonA.isPressed) held |= VJ_BTN_A;
+        if (gp.buttonB.isPressed) held |= VJ_BTN_B;
+        if (gp.buttonX.isPressed) held |= VJ_BTN_X;
+        if (gp.buttonY.isPressed) held |= VJ_BTN_Y;
+        if (gp.leftShoulder.isPressed) held |= VJ_BTN_LB;
+        if (gp.rightShoulder.isPressed) held |= VJ_BTN_RB;
+        if (gp.leftThumbstickButton && gp.leftThumbstickButton.isPressed) held |= VJ_BTN_L3;
+        if (gp.rightThumbstickButton && gp.rightThumbstickButton.isPressed) held |= VJ_BTN_R3;
+        if (gp.dpad.left.isPressed) held |= VJ_BTN_DPAD_LEFT;
+        if (gp.dpad.right.isPressed) held |= VJ_BTN_DPAD_RIGHT;
+        if (gp.dpad.up.isPressed) held |= VJ_BTN_DPAD_UP;
+        if (gp.dpad.down.isPressed) held |= VJ_BTN_DPAD_DOWN;
+        if (gp.buttonMenu.isPressed) held |= VJ_BTN_MENU;
+        if (gp.buttonOptions && gp.buttonOptions.isPressed) held |= VJ_BTN_VIEW;
+
+        if (@available(macOS 12.0, *)) {
+            GCControllerButtonInput *shareBtn = ctrl.physicalInputProfile.buttons[GCInputButtonShare];
+            if (shareBtn && shareBtn.isPressed) held |= VJ_BTN_SHARE;
+        }
+        if (@available(macOS 11.0, *)) {
+            if (gp.buttonHome && gp.buttonHome.isPressed) held |= VJ_BTN_GUIDE;
         }
 
-        // --- Right Analog Stick: Y dials Intensity, X adds live Camera Roll spin ---
-        float rx = apply_deadzone(gp.rightThumbstick.xAxis.value, 0.14f);
-        float ry = apply_deadzone(gp.rightThumbstick.yAxis.value, 0.14f);
-        if (ry != 0.0f) {
-            io_input->scroll_dy += ry * dt_sec * 65.0f;
+        // Reconnect neutral: adopt current held state without firing stale pressed edges.
+        if (g_pad.justConnected) {
+            g_pad.justConnected = NO;
+            g_pad.prevHeld = held;
+            io_input->held = held;
+            io_input->pressed = 0u;
+            io_input->released = 0u;
+            return;
         }
-        if (out_roll_rate) {
-            *out_roll_rate = rx * 1.9f;
-        }
 
-        // --- Analog Triggers: L2 = Smooth Blackout Dimmer, R2 = Drop Blast Trigger ---
-        float l2 = gp.leftTrigger.value;
-        float r2 = gp.rightTrigger.value;
-        if (out_analog_blackout) {
-            *out_analog_blackout = (l2 > 0.06f) ? l2 : 0.0f;
-        }
-        BOOL r2Fire = (r2 > 0.72f);
-        if (r2Fire && !g_pad.prevR2Fire) {
-            io_input->drop_trigger = 1;
-        }
-        g_pad.prevR2Fire = r2Fire;
-
-        // --- Face Buttons: A/Cross = Drop, B/Circle = Palette, X/Square = Colors, Y/Triangle = Auto-VJ ---
-        BOOL btnA = gp.buttonA.isPressed;
-        BOOL btnB = gp.buttonB.isPressed;
-        BOOL btnX = gp.buttonX.isPressed;
-        BOOL btnY = gp.buttonY.isPressed;
-
-        if (btnA && !g_pad.prevA) io_input->drop_trigger = 1;
-        if (btnB && !g_pad.prevB) io_input->palette_next = 1;
-        if (btnX && !g_pad.prevX) io_input->flags |= 16u; // cycle_color_spread
-        if (btnY && !g_pad.prevY) io_input->scene_key = 0; // resume Auto-VJ
-
-        g_pad.prevA = btnA;
-        g_pad.prevB = btnB;
-        g_pad.prevX = btnX;
-        g_pad.prevY = btnY;
-
-        // --- Shoulders L1 / R1: Previous / Next 3D Scene (1..8) ---
-        BOOL l1 = gp.leftShoulder.isPressed;
-        BOOL r1 = gp.rightShoulder.isPressed;
-        if (l1 && !g_pad.prevL1) io_input->flags |= 32u; // prev_scene
-        if (r1 && !g_pad.prevR1) io_input->flags |= 64u; // next_scene
-        g_pad.prevL1 = l1;
-        g_pad.prevR1 = r1;
-
-        // --- D-Pad: Left = Mirror, Right = Kaleido, Up = Tile Grid, Down = Warp FX ---
-        BOOL dL = gp.dpad.left.isPressed;
-        BOOL dR = gp.dpad.right.isPressed;
-        BOOL dU = gp.dpad.up.isPressed;
-        BOOL dD = gp.dpad.down.isPressed;
-        if (dL && !g_pad.prevDpadL) io_input->flags |= 256u; // cycle_mirror (H-Mir/Quad)
-        if (dR && !g_pad.prevDpadR) io_input->flags |= 4u;   // cycle_kaleido
-        if (dU && !g_pad.prevDpadU) io_input->flags |= 512u; // cycle_tile (2x2/3x3)
-        if (dD && !g_pad.prevDpadD) io_input->flags |= 8u;   // cycle_warp (Liquid/Prism/Spiral)
-        g_pad.prevDpadL = dL;
-        g_pad.prevDpadR = dR;
-        g_pad.prevDpadU = dU;
-        g_pad.prevDpadD = dD;
-
-        // --- R3 (Right Stick Click) = Toggle Neon Edge Sharpen ---
-        BOOL r3 = (gp.rightThumbstickButton && gp.rightThumbstickButton.isPressed);
-        if (r3 && !g_pad.prevR3) io_input->flags |= 1024u; // toggle_edge
-        g_pad.prevR3 = r3;
-
-        // --- Menu / Options = Toggle HUD (recording is keyboard R / HUD click only) ---
-        BOOL menuBtn = gp.buttonMenu.isPressed;
-        if (menuBtn && !g_pad.prevMenu) io_input->toggle_hud = 1;
-        g_pad.prevMenu = menuBtn;
+        io_input->held = held;
+        io_input->pressed = held & ~g_pad.prevHeld;
+        io_input->released = g_pad.prevHeld & ~held;
+        g_pad.prevHeld = held;
     }
 }
 
@@ -209,6 +210,9 @@ void vj_gamepad_stop(void) {
         g_pad.connectObs = nil;
         g_pad.disconnectObs = nil;
         g_pad.active = nil;
+        g_pad.prevHeld = 0u;
+        g_pad.justConnected = NO;
+        g_pad.swapPendingDisconnect = NO;
         g_pad.started = NO;
     }
 }

@@ -14,8 +14,11 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #include <math.h>
+#include <os/lock.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define VJ_PARTICLE_COUNT 16384u
@@ -31,6 +34,8 @@ typedef struct VjParticle {
 @property (nonatomic, assign) float pointerX;
 @property (nonatomic, assign) float pointerY;
 @property (nonatomic, assign) BOOL pointerInside;
+@property (nonatomic, assign) BOOL pointerMoved;
+@property (nonatomic, assign) BOOL hasPointerPos;
 @property (nonatomic, strong) NSTrackingArea *trackingArea;
 @end
 
@@ -66,7 +71,7 @@ typedef struct VjParticle {
     [self addTrackingArea:_trackingArea];
 }
 
-- (void)updatePointerFromEvent:(NSEvent *)event {
+- (void)updatePointerFromEvent:(NSEvent *)event markMoved:(BOOL)markMoved {
     NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
     CGFloat w = self.bounds.size.width > 1.0 ? self.bounds.size.width : 1.0;
     CGFloat h = self.bounds.size.height > 1.0 ? self.bounds.size.height : 1.0;
@@ -76,32 +81,40 @@ typedef struct VjParticle {
     if (nx > 1.0f) nx = 1.0f;
     if (ny < -1.0f) ny = -1.0f;
     if (ny > 1.0f) ny = 1.0f;
+    BOOL changed = !_hasPointerPos || (fabsf(nx - _pointerX) > 1e-4f) || (fabsf(ny - _pointerY) > 1e-4f);
     _pointerX = nx;
     _pointerY = ny;
+    _hasPointerPos = YES;
     _pointerInside = YES;
+    if (markMoved && changed) {
+        _pointerMoved = YES;
+    }
 }
 
 - (void)mouseEntered:(NSEvent *)event {
-    [self updatePointerFromEvent:event];
+    // Cursor entry alone does not signal camera steering (lead #9).
+    [self updatePointerFromEvent:event markMoved:NO];
 }
 
 - (void)mouseMoved:(NSEvent *)event {
-    [self updatePointerFromEvent:event];
+    [self updatePointerFromEvent:event markMoved:YES];
 }
 
 - (void)mouseDragged:(NSEvent *)event {
-    [self updatePointerFromEvent:event];
+    [self updatePointerFromEvent:event markMoved:YES];
 }
 
 - (void)mouseExited:(NSEvent *)event {
     (void)event;
     _pointerInside = NO;
+    _pointerMoved = NO;
+    _hasPointerPos = NO;
     _pointerX = 0.0f;
     _pointerY = 0.0f;
 }
 
 - (void)mouseDown:(NSEvent *)event {
-    [self updatePointerFromEvent:event];
+    [self updatePointerFromEvent:event markMoved:NO];
     [self.window makeFirstResponder:self];
     _pendingInput.drop_trigger = 1;
 }
@@ -111,6 +124,7 @@ typedef struct VjParticle {
 }
 
 - (void)keyDown:(NSEvent *)event {
+    if (event.isARepeat) return; // Ignore auto-repeat so held keys never double-fire or restart mood ramps (B6).
     NSString *chars = [[event charactersIgnoringModifiers] lowercaseString];
     if (chars.length == 0) return;
     unichar ch = [chars characterAtIndex:0];
@@ -124,6 +138,13 @@ typedef struct VjParticle {
     } else if (ch == 'f') {
         _pendingInput.fullscreen_toggled = 1;
         [self.window toggleFullScreen:nil];
+    } else if ((event.modifierFlags & NSEventModifierFlagShift) != 0 &&
+               (event.keyCode == 18 || event.keyCode == 19 || event.keyCode == 20 || event.keyCode == 21)) {
+        // Shift+1..4 selects mood (Jungle, Lounge, Club, Industrial) without switching scene
+        if (event.keyCode == 18) _pendingInput.mood_request = VJ_MOOD_JUNGLE;
+        else if (event.keyCode == 19) _pendingInput.mood_request = VJ_MOOD_LOUNGE;
+        else if (event.keyCode == 20) _pendingInput.mood_request = VJ_MOOD_CLUB;
+        else if (event.keyCode == 21) _pendingInput.mood_request = VJ_MOOD_INDUSTRIAL;
     } else if (ch == '0') {
         _pendingInput.scene_key = 0;
     } else if (ch == '1') {
@@ -231,6 +252,7 @@ static struct {
     CAMetalLayer *layer;
     NSVisualEffectView *hudBar;
     NSTextField *audioLabel;
+    NSTextField *moodEnergyLabel;
     NSTextField *sceneLabel;
     NSTextField *perfLabel;
     NSTextField *hintLabel;
@@ -250,12 +272,25 @@ static struct {
     NSButton *recButton;
     double lastHudUpdate;
     double savedToastUntil;
+    double lastDiagTime;
+    uint64_t drawableNilCount;
+    _Atomic uint64_t gpuErrorCount;
+    uint64_t lastRecOutcomeSeq;
     char savedClipName[128];
     BOOL padConnected;
     char padName[64];
-    float padExtraRoll;
-    float padRollRate;
-    float padBlackout;
+    id screenObs;
+    id screenParamsObs;
+    id sleepActivity;
+    double lastPointerMoveHostTime;
+    BOOL cursorHidden;
+    float edrHeadroom;
+    BOOL edrCapable;
+    float perfIntervals[1024];
+    uint32_t perfCount;
+    uint32_t perfHead;
+    double perfLastReport;
+    double lastFrameHostTime;
 
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
@@ -263,6 +298,7 @@ static struct {
     id<MTLRenderPipelineState> raymarchPipe;
     id<MTLRenderPipelineState> particlePipe;
     id<MTLRenderPipelineState> compositePipe;
+    id<MTLRenderPipelineState> recordPipe;
     id<MTLBuffer> particleBuf;
     id<MTLTexture> hdrTex[2];
     id<MTLTexture> recordTex;
@@ -273,6 +309,537 @@ static struct {
     float smoothFps;
     BOOL ready;
 } g_vj;
+
+static float current_edr_headroom(void) {
+    NSScreen *scr = g_vj.window ? g_vj.window.screen : [NSScreen mainScreen];
+    if (!scr) scr = [NSScreen mainScreen];
+    if (!scr) return 1.0f;
+    CGFloat edr = 1.0;
+    if (@available(macOS 10.15, *)) {
+        edr = scr.maximumExtendedDynamicRangeColorComponentValue;
+    }
+    if (!isfinite(edr) || edr < 1.0) edr = 1.0;
+    if (edr > 4.0) edr = 4.0;
+    return (float)edr;
+}
+
+static void update_display_edr(BOOL logChange) {
+    if (!g_vj.layer) return;
+    NSScreen *scr = g_vj.window ? g_vj.window.screen : [NSScreen mainScreen];
+    if (!scr) scr = [NSScreen mainScreen];
+    CGFloat pot = 1.0;
+    CGFloat cur = 1.0;
+    if (scr) {
+        if (@available(macOS 10.15, *)) {
+            pot = scr.maximumPotentialExtendedDynamicRangeColorComponentValue;
+            cur = scr.maximumExtendedDynamicRangeColorComponentValue;
+        }
+    }
+    BOOL capable = (pot > 1.01);
+    float headroom = (float)(isfinite(cur) && cur > 1.0 ? (cur > 4.0 ? 4.0 : cur) : 1.0);
+    BOOL changed = (capable != g_vj.edrCapable) || (fabsf(headroom - g_vj.edrHeadroom) > 0.05f);
+    g_vj.edrCapable = capable;
+    g_vj.edrHeadroom = headroom;
+    g_vj.layer.wantsExtendedDynamicRangeContent = capable;
+    if (logChange || changed) {
+        NSString *name = (scr && scr.localizedName) ? scr.localizedName : @"Display";
+        fprintf(stderr, "hyperflux: Display '%s' EDR capable=%d potential=%.2f live=%.2f (using %.2f)\n",
+                name.UTF8String, capable ? 1 : 0, pot, cur, headroom);
+    }
+}
+
+static void record_frame_interval(double dtSec, uint32_t outW, uint32_t outH) {
+    static int perfLogChecked = 0;
+    static BOOL perfLogEnabled = NO;
+    if (!perfLogChecked) {
+        perfLogChecked = 1;
+        const char *env = getenv("HYPERFLUX_PERF_LOG");
+        perfLogEnabled = (env && env[0] != '\0' && env[0] != '0');
+    }
+    float ms = (float)(dtSec * 1000.0);
+    g_vj.perfIntervals[g_vj.perfHead] = ms;
+    g_vj.perfHead = (g_vj.perfHead + 1u) & 1023u;
+    if (g_vj.perfCount < 1024u) g_vj.perfCount++;
+
+    if (!perfLogEnabled) return;
+    double now = CACurrentMediaTime();
+    if (g_vj.perfLastReport == 0.0) {
+        g_vj.perfLastReport = now;
+        return;
+    }
+    if (now - g_vj.perfLastReport < 5.0 || g_vj.perfCount < 8u) return;
+    g_vj.perfLastReport = now;
+
+    uint32_t n = g_vj.perfCount;
+    float sorted[1024];
+    float sum = 0.0f;
+    for (uint32_t i = 0; i < n; i++) {
+        float v = g_vj.perfIntervals[i];
+        sorted[i] = v;
+        sum += v;
+    }
+    // Simple insertion sort is fast enough for 5s reporting on <=1024 floats.
+    for (uint32_t i = 1; i < n; i++) {
+        float key = sorted[i];
+        int32_t j = (int32_t)i - 1;
+        while (j >= 0 && sorted[j] > key) {
+            sorted[j + 1] = sorted[j];
+            j--;
+        }
+        sorted[j + 1] = key;
+    }
+    float meanMs = sum / (float)n;
+    float meanFps = (meanMs > 0.001f) ? (1000.0f / meanMs) : 0.0f;
+    float p50 = sorted[n / 2u];
+    float p95 = sorted[(uint32_t)((double)(n - 1u) * 0.95)];
+    float p99 = sorted[(uint32_t)((double)(n - 1u) * 0.99)];
+    uint32_t rmW = g_vj.hdrTex[0] ? (uint32_t)g_vj.hdrTex[0].width : 0u;
+    uint32_t rmH = g_vj.hdrTex[0] ? (uint32_t)g_vj.hdrTex[0].height : 0u;
+    fprintf(stderr,
+            "hyperflux: perf mean=%.2f fps (%.2f ms) p50=%.2f p95=%.2f p99=%.2f ms rm=%ux%u out=%ux%u rec=%d edr=%.2f\n",
+            meanFps, meanMs, p50, p95, p99, rmW, rmH, outW, outH, vj_rec_is_active(), g_vj.edrHeadroom);
+}
+
+// --- Opt-in full-window drawable presentedTime pacing collector ---
+// Enabled with HYPERFLUX_PACING_SEC=<seconds> (e.g. 300 for the 5-minute benchmark).
+// Optional:
+//   HYPERFLUX_PACING_REQUIRE_4K_FS=1  Wait for fullscreen 3840x2160 before starting capture/sampling.
+//   HYPERFLUX_PACING_START_REC=1      Start clean SDR recording once the pacing gate opens.
+//   HYPERFLUX_PACING_LABEL=<name>     Label printed in PACING_* log lines.
+//   HYPERFLUX_PACING_AUTOQUIT=1       Exit cleanly once target_s elapses.
+// Uses os_unfair_lock and intentionally retains its sample buffer until process exit so
+// late CoreAnimation addPresentedHandler callbacks after vj_close_window() cannot UAF.
+typedef struct VjPacingState {
+    os_unfair_lock lock;
+    double *intervalsMs;
+    uint32_t capacity;
+    uint32_t count;
+    uint64_t totalCallbacks;
+    uint64_t invalidSamples;
+    uint64_t overflowSamples;
+    uint64_t recActiveFrames;
+    uint64_t recInactiveFrames;
+    double firstPresented;
+    double lastPresented;
+    double prevPresented;
+    uint32_t firstRmW;
+    uint32_t firstRmH;
+    uint32_t firstOutW;
+    uint32_t firstOutH;
+    uint32_t lastRmW;
+    uint32_t lastRmH;
+    uint32_t lastOutW;
+    uint32_t lastOutH;
+    BOOL mixedSize;
+    BOOL leftFullscreen;
+    BOOL mixedRecState;
+    BOOL recRequested;
+    BOOL recStartFailed;
+    BOOL require4kFs;
+    BOOL gateOpened;
+    BOOL waitLogged;
+    float lastEdr;
+    double targetSec;
+    BOOL initialized;
+    BOOL enabled;
+    BOOL autoQuit;
+    BOOL autoQuitTriggered;
+    BOOL reported;
+    BOOL verdictEmitted;
+    BOOL pacingOk;
+    BOOL stopRecRequested;
+    char pacingFailReasons[256];
+    char label[64];
+} VjPacingState;
+
+static VjPacingState g_pacing = { .lock = OS_UNFAIR_LOCK_INIT };
+
+static int vj_pacing_cmp_double(const void *a, const void *b) {
+    double da = *(const double *)a;
+    double db = *(const double *)b;
+    if (da < db) return -1;
+    if (da > db) return 1;
+    return 0;
+}
+
+static void vj_pacing_init_if_needed(void) {
+    os_unfair_lock_lock(&g_pacing.lock);
+    if (g_pacing.initialized) {
+        os_unfair_lock_unlock(&g_pacing.lock);
+        return;
+    }
+    g_pacing.initialized = YES;
+    const char *secEnv = getenv("HYPERFLUX_PACING_SEC");
+    double target = (secEnv && secEnv[0] != '\0') ? atof(secEnv) : 0.0;
+    if (isfinite(target) && target > 0.0) {
+        if (target > 3600.0) target = 3600.0;
+        uint64_t cap = (uint64_t)ceil(target * 150.0) + 1024u;
+        if (cap > 540000u) cap = 540000u;
+        double *buf = (double *)malloc((size_t)cap * sizeof(double));
+        if (buf) {
+            g_pacing.intervalsMs = buf;
+            g_pacing.capacity = (uint32_t)cap;
+            g_pacing.targetSec = target;
+            g_pacing.enabled = YES;
+            const char *lblEnv = getenv("HYPERFLUX_PACING_LABEL");
+            snprintf(g_pacing.label, sizeof(g_pacing.label), "%s",
+                     (lblEnv && lblEnv[0] != '\0') ? lblEnv : "run");
+            const char *quitEnv = getenv("HYPERFLUX_PACING_AUTOQUIT");
+            g_pacing.autoQuit = (quitEnv && quitEnv[0] != '\0' && quitEnv[0] != '0');
+            const char *recEnv = getenv("HYPERFLUX_PACING_START_REC");
+            g_pacing.recRequested = (recEnv && recEnv[0] != '\0' && recEnv[0] != '0');
+            const char *gateEnv = getenv("HYPERFLUX_PACING_REQUIRE_4K_FS");
+            g_pacing.require4kFs = (gateEnv && gateEnv[0] != '\0' && gateEnv[0] != '0');
+            g_pacing.gateOpened = !g_pacing.require4kFs;
+            fprintf(stderr,
+                    "hyperflux: PACING_CONFIG label=%s target_s=%.1f capacity=%u require_4k_fs=%d start_rec=%d autoquit=%d\n",
+                    g_pacing.label, g_pacing.targetSec, g_pacing.capacity,
+                    g_pacing.require4kFs ? 1 : 0, g_pacing.recRequested ? 1 : 0,
+                    g_pacing.autoQuit ? 1 : 0);
+        } else {
+            fprintf(stderr, "hyperflux: PACING_ERROR failed to allocate %llu doubles\n", (unsigned long long)cap);
+        }
+    }
+    os_unfair_lock_unlock(&g_pacing.lock);
+}
+
+static void vj_pacing_emit_verdict_locked(void) {
+    if (g_pacing.verdictEmitted || !g_pacing.reported) {
+        return;
+    }
+    uint64_t recSubmitted = 0u, recWritten = 0u, recDropped = 0u, recAudio = 0u;
+    uint64_t recAllocFail = 0u, recDiscarded = 0u;
+    int32_t recWriterFailed = 0, recFinalizing = 0;
+    vj_rec_get_stats(&recWritten, &recDropped, &recAudio, &recWriterFailed, &recFinalizing);
+    vj_rec_get_extra_stats(&recAllocFail, &recDiscarded);
+    recSubmitted = vj_rec_get_submitted();
+
+    // For capture-on runs, wait until recording has stopped and finalized before emitting final verdict (N2).
+    if (g_pacing.recRequested && (vj_rec_is_active() || recFinalizing != 0)) {
+        return;
+    }
+
+    g_pacing.verdictEmitted = YES;
+
+    char reasons[384];
+    reasons[0] = '\0';
+    size_t rlen = 0;
+    BOOL ok = g_pacing.pacingOk;
+    if (g_pacing.pacingFailReasons[0] != '\0' && strcmp(g_pacing.pacingFailReasons, "none") != 0) {
+        int wrote = snprintf(reasons, sizeof(reasons), "%s", g_pacing.pacingFailReasons);
+        if (wrote > 0) rlen = (size_t)wrote;
+    }
+    #define VJ_ADD_VFAIL(msg) do { \
+        ok = NO; \
+        if (rlen > 0 && rlen + 1 < sizeof(reasons)) reasons[rlen++] = ','; \
+        if (rlen < sizeof(reasons)) { \
+            int wrote = snprintf(reasons + rlen, sizeof(reasons) - rlen, "%s", (msg)); \
+            if (wrote > 0) rlen += (size_t)wrote; \
+        } \
+    } while (0)
+
+    if (g_pacing.recRequested) {
+        if (recWriterFailed != 0) VJ_ADD_VFAIL("rec_writer_failed");
+        if (recWritten == 0u) VJ_ADD_VFAIL("rec_zero_written");
+        if (recSubmitted != recWritten) VJ_ADD_VFAIL("rec_submitted_mismatch");
+        if (recDropped > 0u) VJ_ADD_VFAIL("rec_dropped_frames");
+        if (recAllocFail > 0u) VJ_ADD_VFAIL("rec_alloc_failures");
+        if (recDiscarded > 0u) VJ_ADD_VFAIL("rec_discarded_after_stop");
+        if (recFinalizing != 0) VJ_ADD_VFAIL("rec_still_finalizing");
+    }
+    #undef VJ_ADD_VFAIL
+
+    if (ok) snprintf(reasons, sizeof(reasons), "none");
+
+    fprintf(stderr,
+            "hyperflux: PACING_VERDICT label=%s target_met=%d rec_writer_failed=%d "
+            "rec_submitted=%llu rec_written=%llu rec_dropped=%llu rec_alloc_failures=%llu "
+            "rec_discarded_after_stop=%llu rec_audio_bufs=%llu rec_finalizing=%d fail_reasons=%s\n",
+            g_pacing.label, ok ? 1 : 0, recWriterFailed,
+            (unsigned long long)recSubmitted,
+            (unsigned long long)recWritten,
+            (unsigned long long)recDropped,
+            (unsigned long long)recAllocFail,
+            (unsigned long long)recDiscarded,
+            (unsigned long long)recAudio,
+            recFinalizing,
+            reasons);
+}
+
+static void vj_pacing_emit_report_locked(const char *reason) {
+    if (!g_pacing.initialized || !g_pacing.intervalsMs || g_pacing.reported) {
+        return;
+    }
+    g_pacing.reported = YES;
+
+    uint32_t n = g_pacing.count;
+    double spanSec = (g_pacing.firstPresented > 0.0 && g_pacing.lastPresented > g_pacing.firstPresented)
+        ? (g_pacing.lastPresented - g_pacing.firstPresented) : 0.0;
+    double meanFps = (spanSec > 0.0 && n > 0u) ? ((double)n / spanSec) : 0.0;
+    double sumMs = 0.0;
+    double p50 = 0.0, p95 = 0.0, p99 = 0.0, maxMs = 0.0, meanMs = 0.0;
+
+    if (n > 0u) {
+        for (uint32_t i = 0u; i < n; i++) {
+            sumMs += g_pacing.intervalsMs[i];
+        }
+        meanMs = sumMs / (double)n;
+        double *copy = (double *)malloc((size_t)n * sizeof(double));
+        if (copy) {
+            memcpy(copy, g_pacing.intervalsMs, (size_t)n * sizeof(double));
+            qsort(copy, (size_t)n, sizeof(double), vj_pacing_cmp_double);
+            p50 = copy[(uint32_t)llround((double)(n - 1u) * 0.50)];
+            p95 = copy[(uint32_t)llround((double)(n - 1u) * 0.95)];
+            p99 = copy[(uint32_t)llround((double)(n - 1u) * 0.99)];
+            maxMs = copy[n - 1u];
+            free(copy);
+        }
+    }
+
+    BOOL mixedRec = g_pacing.mixedRecState ||
+                    (g_pacing.recActiveFrames > 0u && g_pacing.recInactiveFrames > 0u);
+    const char *recState = mixedRec ? "mixed"
+                         : (g_pacing.recActiveFrames > 0u) ? "on" : "off";
+
+    char reasons[256];
+    reasons[0] = '\0';
+    size_t rlen = 0;
+    BOOL ok = YES;
+    #define VJ_ADD_FAIL(msg) do { \
+        ok = NO; \
+        if (rlen > 0 && rlen + 1 < sizeof(reasons)) reasons[rlen++] = ','; \
+        if (rlen < sizeof(reasons)) { \
+            int wrote = snprintf(reasons + rlen, sizeof(reasons) - rlen, "%s", (msg)); \
+            if (wrote > 0) rlen += (size_t)wrote; \
+        } \
+    } while (0)
+
+    if (!g_pacing.gateOpened) VJ_ADD_FAIL("gate_never_opened");
+    if (n == 0u) VJ_ADD_FAIL("no_samples");
+    if (spanSec < g_pacing.targetSec) VJ_ADD_FAIL("incomplete_window");
+    if (meanFps < 59.0) VJ_ADD_FAIL("mean_fps");
+    if (p95 > 20.0) VJ_ADD_FAIL("p95_ms");
+    if (g_pacing.mixedSize) VJ_ADD_FAIL("mixed_size");
+    if (g_pacing.leftFullscreen) VJ_ADD_FAIL("left_fullscreen");
+    if (mixedRec) VJ_ADD_FAIL("mixed_rec");
+    if (g_pacing.recStartFailed) VJ_ADD_FAIL("rec_start_failed");
+    if (g_pacing.overflowSamples > 0u) VJ_ADD_FAIL("overflow");
+    #undef VJ_ADD_FAIL
+
+    if (ok) snprintf(reasons, sizeof(reasons), "none");
+    g_pacing.pacingOk = ok;
+    snprintf(g_pacing.pacingFailReasons, sizeof(g_pacing.pacingFailReasons), "%s", reasons);
+
+    fprintf(stderr,
+            "hyperflux: PACING_REPORT reason=%s label=%s target_s=%.1f actual_s=%.3f samples=%u "
+            "callbacks=%llu invalid=%llu overflow=%llu mean_fps=%.2f mean_ms=%.3f p50_ms=%.3f "
+            "p95_ms=%.3f p99_ms=%.3f max_ms=%.3f first_rm=%ux%u rm=%ux%u first_out=%ux%u out=%ux%u "
+            "mixed_size=%d left_fullscreen=%d rec=%s rec_requested=%d rec_start_failed=%d "
+            "rec_frames=%llu nonrec_frames=%llu edr=%.2f pacing_ok=%d pacing_fail_reasons=%s verdict=%s\n",
+            reason ? reason : "end", g_pacing.label, g_pacing.targetSec, spanSec, n,
+            (unsigned long long)g_pacing.totalCallbacks,
+            (unsigned long long)g_pacing.invalidSamples,
+            (unsigned long long)g_pacing.overflowSamples,
+            meanFps, meanMs, p50, p95, p99, maxMs,
+            g_pacing.firstRmW, g_pacing.firstRmH, g_pacing.lastRmW, g_pacing.lastRmH,
+            g_pacing.firstOutW, g_pacing.firstOutH, g_pacing.lastOutW, g_pacing.lastOutH,
+            g_pacing.mixedSize ? 1 : 0,
+            g_pacing.leftFullscreen ? 1 : 0,
+            recState, g_pacing.recRequested ? 1 : 0, g_pacing.recStartFailed ? 1 : 0,
+            (unsigned long long)g_pacing.recActiveFrames,
+            (unsigned long long)g_pacing.recInactiveFrames,
+            g_pacing.lastEdr,
+            ok ? 1 : 0,
+            reasons,
+            g_pacing.recRequested ? "deferred_until_finalized" : "immediate");
+
+    if (g_pacing.recRequested) {
+        g_pacing.stopRecRequested = YES;
+    } else {
+        vj_pacing_emit_verdict_locked();
+    }
+}
+
+static void vj_pacing_record_sample(
+    double presentedTime,
+    uint32_t rmW,
+    uint32_t rmH,
+    uint32_t outW,
+    uint32_t outH,
+    BOOL isFullscreen,
+    BOOL recActive,
+    float edrHeadroom
+) {
+    os_unfair_lock_lock(&g_pacing.lock);
+    if (!g_pacing.enabled || !g_pacing.gateOpened || g_pacing.reported) {
+        os_unfair_lock_unlock(&g_pacing.lock);
+        return;
+    }
+
+    if (g_pacing.totalCallbacks == 0u) {
+        g_pacing.firstRmW = rmW;
+        g_pacing.firstRmH = rmH;
+        g_pacing.firstOutW = outW;
+        g_pacing.firstOutH = outH;
+    } else if (rmW != g_pacing.firstRmW || rmH != g_pacing.firstRmH ||
+               outW != g_pacing.firstOutW || outH != g_pacing.firstOutH) {
+        g_pacing.mixedSize = YES;
+    }
+    if (g_pacing.require4kFs) {
+        if (outW != 3840u || outH != 2160u) {
+            g_pacing.mixedSize = YES;
+        }
+        if (!isFullscreen) {
+            g_pacing.leftFullscreen = YES;
+        }
+    }
+
+    if (g_pacing.recRequested && !recActive) {
+        g_pacing.mixedRecState = YES;
+    } else if (!g_pacing.recRequested && recActive) {
+        g_pacing.mixedRecState = YES;
+    }
+
+    g_pacing.totalCallbacks++;
+    g_pacing.lastRmW = rmW;
+    g_pacing.lastRmH = rmH;
+    g_pacing.lastOutW = outW;
+    g_pacing.lastOutH = outH;
+    g_pacing.lastEdr = edrHeadroom;
+    if (recActive) g_pacing.recActiveFrames++;
+    else g_pacing.recInactiveFrames++;
+
+    if (!isfinite(presentedTime) || presentedTime <= 0.0) {
+        g_pacing.invalidSamples++;
+        os_unfair_lock_unlock(&g_pacing.lock);
+        return;
+    }
+
+    if (g_pacing.firstPresented <= 0.0) {
+        g_pacing.firstPresented = presentedTime;
+        g_pacing.prevPresented = presentedTime;
+        g_pacing.lastPresented = presentedTime;
+        os_unfair_lock_unlock(&g_pacing.lock);
+        return;
+    }
+
+    double dtSec = presentedTime - g_pacing.prevPresented;
+    if (!isfinite(dtSec) || dtSec <= 0.0) {
+        g_pacing.invalidSamples++;
+        if (presentedTime > g_pacing.lastPresented) {
+            g_pacing.lastPresented = presentedTime;
+        }
+        os_unfair_lock_unlock(&g_pacing.lock);
+        return;
+    }
+
+    g_pacing.prevPresented = presentedTime;
+    g_pacing.lastPresented = presentedTime;
+    double dtMs = dtSec * 1000.0;
+    if (g_pacing.count < g_pacing.capacity) {
+        g_pacing.intervalsMs[g_pacing.count++] = dtMs;
+    } else {
+        g_pacing.overflowSamples++;
+    }
+
+    double elapsed = g_pacing.lastPresented - g_pacing.firstPresented;
+    if (elapsed >= g_pacing.targetSec) {
+        vj_pacing_emit_report_locked("window_complete");
+        if (g_pacing.autoQuit) {
+            g_pacing.autoQuitTriggered = YES;
+        }
+    }
+    os_unfair_lock_unlock(&g_pacing.lock);
+}
+
+static BOOL vj_pacing_should_autoquit(void) {
+    os_unfair_lock_lock(&g_pacing.lock);
+    BOOL q = g_pacing.autoQuitTriggered;
+    os_unfair_lock_unlock(&g_pacing.lock);
+    return q;
+}
+
+static BOOL vj_pacing_is_enabled(void) {
+    os_unfair_lock_lock(&g_pacing.lock);
+    BOOL en = g_pacing.enabled && g_pacing.gateOpened && !g_pacing.reported;
+    os_unfair_lock_unlock(&g_pacing.lock);
+    return en;
+}
+
+static void vj_pacing_mark_rec_start_failed(int32_t rc) {
+    os_unfair_lock_lock(&g_pacing.lock);
+    g_pacing.recStartFailed = YES;
+    fprintf(stderr, "hyperflux: PACING_ERROR label=%s requested recording failed to start (rc=%d)\n",
+            g_pacing.label, rc);
+    os_unfair_lock_unlock(&g_pacing.lock);
+}
+
+static BOOL vj_pacing_check_gate_and_maybe_start_rec(uint32_t outW, uint32_t outH, BOOL isFullscreen) {
+    BOOL shouldStartRec = NO;
+    BOOL ready = NO;
+
+    os_unfair_lock_lock(&g_pacing.lock);
+    if (!g_pacing.enabled || g_pacing.reported) {
+        os_unfair_lock_unlock(&g_pacing.lock);
+        return NO;
+    }
+    if (g_pacing.gateOpened) {
+        ready = YES;
+    } else if (isFullscreen && outW == 3840u && outH == 2160u) {
+        g_pacing.gateOpened = YES;
+        ready = YES;
+        shouldStartRec = g_pacing.recRequested;
+        fprintf(stderr, "hyperflux: PACING_START label=%s target_s=%.1f out=%ux%u fullscreen=1 start_rec=%d\n",
+                g_pacing.label, g_pacing.targetSec, outW, outH, shouldStartRec ? 1 : 0);
+    } else if (!g_pacing.waitLogged) {
+        g_pacing.waitLogged = YES;
+        fprintf(stderr,
+                "hyperflux: PACING_WAIT label=%s waiting for fullscreen 3840x2160 (current=%ux%u fullscreen=%d)\n",
+                g_pacing.label, outW, outH, isFullscreen ? 1 : 0);
+    }
+    os_unfair_lock_unlock(&g_pacing.lock);
+
+    if (shouldStartRec && !vj_rec_is_active()) {
+        char outPath[512] = {0};
+        int32_t rc = vj_rec_start((__bridge void *)g_vj.device, outW, outH, outPath, sizeof(outPath));
+        if (rc != 0 || !vj_rec_is_active()) {
+            vj_pacing_mark_rec_start_failed(rc);
+        }
+    }
+    return ready;
+}
+
+static void vj_pacing_service_main_thread(void) {
+    BOOL shouldStopRec = NO;
+    os_unfair_lock_lock(&g_pacing.lock);
+    if (g_pacing.stopRecRequested) {
+        g_pacing.stopRecRequested = NO;
+        shouldStopRec = YES;
+    }
+    os_unfair_lock_unlock(&g_pacing.lock);
+
+    if (shouldStopRec && vj_rec_is_active()) {
+        vj_rec_stop(NULL, 0);
+    }
+
+    os_unfair_lock_lock(&g_pacing.lock);
+    if (g_pacing.reported && !g_pacing.verdictEmitted) {
+        vj_pacing_emit_verdict_locked();
+    }
+    os_unfair_lock_unlock(&g_pacing.lock);
+}
+
+static void vj_pacing_finish_on_close(void) {
+    os_unfair_lock_lock(&g_pacing.lock);
+    if (g_pacing.enabled && !g_pacing.reported) {
+        vj_pacing_emit_report_locked("window_close");
+    }
+    if (g_pacing.reported && !g_pacing.verdictEmitted) {
+        vj_pacing_emit_verdict_locked();
+    }
+    g_pacing.enabled = NO;
+    os_unfair_lock_unlock(&g_pacing.lock);
+}
 
 static NSTextField *make_hud_label(NSFont *font, NSColor *color, NSTextAlignment align) {
     NSTextField *tf = [[NSTextField alloc] initWithFrame:NSZeroRect];
@@ -324,15 +891,17 @@ static void build_hud_overlay(VjMetalView *parent) {
 
     NSFont *monoBold = [NSFont monospacedSystemFontOfSize:12.0 weight:NSFontWeightBold];
     NSFont *monoMed  = [NSFont monospacedSystemFontOfSize:11.5 weight:NSFontWeightMedium];
+    NSFont *monoDigit = [NSFont monospacedDigitSystemFontOfSize:12.0 weight:NSFontWeightBold];
     NSFont *hintFont = [NSFont systemFontOfSize:10.5 weight:NSFontWeightRegular];
 
-    g_vj.audioLabel = make_hud_label(monoBold, [NSColor colorWithRed:0.25 green:0.95 blue:1.0 alpha:1.0], NSTextAlignmentLeft);
-    g_vj.sceneLabel = make_hud_label(monoBold, [NSColor colorWithWhite:0.96 alpha:1.0], NSTextAlignmentCenter);
-    g_vj.perfLabel  = make_hud_label(monoMed,  [NSColor colorWithWhite:0.74 alpha:1.0], NSTextAlignmentRight);
-    g_vj.hintLabel  = make_hud_label(hintFont, [NSColor colorWithWhite:0.65 alpha:1.0], NSTextAlignmentCenter);
-    g_vj.hintLabel.stringValue = @"Stack FX freely: [K] Kaleido · [X] Mirror · [T] Tile · [W] Warp · [N] Edge · [V] Strobe · [Z] Clear FX · [H] Hide HUD";
+    g_vj.audioLabel      = make_hud_label(monoBold,  [NSColor colorWithRed:0.25 green:0.95 blue:1.0 alpha:1.0], NSTextAlignmentLeft);
+    g_vj.moodEnergyLabel = make_hud_label(monoDigit, [NSColor colorWithRed:1.0 green:0.86 blue:0.42 alpha:1.0], NSTextAlignmentLeft);
+    g_vj.sceneLabel      = make_hud_label(monoBold,  [NSColor colorWithWhite:0.96 alpha:1.0], NSTextAlignmentCenter);
+    g_vj.perfLabel       = make_hud_label(monoMed,   [NSColor colorWithWhite:0.74 alpha:1.0], NSTextAlignmentRight);
+    g_vj.hintLabel       = make_hud_label(hintFont,  [NSColor colorWithWhite:0.65 alpha:1.0], NSTextAlignmentCenter);
+    g_vj.hintLabel.stringValue = @"Shift+1–4 Mood · [←/→] World · [K] Kaleido · [X] Mirror · [T] Tile · [W] Warp · [N] Edge · [V] Strobe · [Z] ClrFX · [R] Rec · [H] Hide";
 
-    NSStackView *topRow = [NSStackView stackViewWithViews:@[g_vj.audioLabel, g_vj.sceneLabel, g_vj.perfLabel]];
+    NSStackView *topRow = [NSStackView stackViewWithViews:@[g_vj.audioLabel, g_vj.moodEnergyLabel, g_vj.sceneLabel, g_vj.perfLabel]];
     topRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
     topRow.distribution = NSStackViewDistributionEqualSpacing;
     topRow.alignment = NSLayoutAttributeCenterY;
@@ -422,6 +991,7 @@ static void build_hud_overlay(VjMetalView *parent) {
     ]];
 
     g_vj.hudBar = bar;
+    g_vj.hudBar.hidden = YES; // Hide operator UI at launch; H reveals controls
 }
 
 static void update_hud_text(const VjFrame *u) {
@@ -453,6 +1023,36 @@ static void update_hud_text(const VjFrame *u) {
         g_vj.audioLabel.textColor = [NSColor colorWithRed:1.0 green:0.36 blue:0.52 alpha:1.0];
         NSString *why = (u->audio_mode == 2u) ? @"SYNTH LOCKED" : @"AUTO-BEAT (SILENT)";
         g_vj.audioLabel.stringValue = [NSString stringWithFormat:@"\u25CF %@  %@", why, meter];
+    }
+
+    static const char *kMoodNames[4] = { "JUNGLE", "LOUNGE", "CLUB", "INDUSTRIAL" };
+    uint32_t topMood = 0u;
+    uint32_t secMood = 0u;
+    float topW = -1.0f;
+    float secW = -1.0f;
+    for (uint32_t i = 0; i < 4u; i++) {
+        float w = u->mood_weights[i];
+        if (w > topW) {
+            secW = topW;
+            secMood = topMood;
+            topW = w;
+            topMood = i;
+        } else if (w > secW) {
+            secW = w;
+            secMood = i;
+        }
+    }
+    if (topW <= 0.001f) {
+        topMood = 0u;
+        secW = 0.0f;
+    }
+    float energyMul = (u->intensity > 0.0f) ? u->intensity : 1.0f;
+    if (secW > 0.05f && secMood != topMood) {
+        g_vj.moodEnergyLabel.stringValue = [NSString stringWithFormat:@"%s + %s · %.2f\u00D7",
+                                            kMoodNames[topMood], kMoodNames[secMood], energyMul];
+    } else {
+        g_vj.moodEnergyLabel.stringValue = [NSString stringWithFormat:@"%s · %.2f\u00D7",
+                                            kMoodNames[topMood], energyMul];
     }
 
     static const char *kScenes[12] = {
@@ -535,42 +1135,74 @@ static void update_hud_text(const VjFrame *u) {
                   (am == 1u) ? cyanCol : (am == 2u ? pinkCol : greenCol));
     set_btn_style(g_vj.blackoutBtn, @"[B] Black", u->blackout > 0.5f ? goldCol : dimCol);
 
+    int32_t recOutcome = VJ_REC_OUTCOME_NONE;
+    char recOutcomeName[128] = {0};
+    uint64_t recSeq = vj_rec_get_outcome(&recOutcome, recOutcomeName, sizeof(recOutcomeName));
+    if (recSeq != g_vj.lastRecOutcomeSeq) {
+        g_vj.lastRecOutcomeSeq = recSeq;
+        if (recOutcome == VJ_REC_OUTCOME_SAVED || recOutcome == VJ_REC_OUTCOME_FAILED) {
+            snprintf(g_vj.savedClipName, sizeof(g_vj.savedClipName), "%s", recOutcomeName);
+            g_vj.savedToastUntil = now + 4.5; // Start toast timer at confirmed outcome, not at stop press.
+        } else {
+            g_vj.savedClipName[0] = '\0';
+            g_vj.savedToastUntil = 0.0;
+        }
+    }
+
     float bpm = (float)u->bpm_x10 * 0.1f;
+    NSString *edrTag = (g_vj.edrHeadroom > 1.05f) ? @"EDR" : @"SDR";
     if (vj_rec_is_active()) {
         int sec = (int)vj_rec_elapsed_sec();
         int mm = sec / 60;
         int ss = sec % 60;
         g_vj.perfLabel.textColor = [NSColor colorWithRed:1.0 green:0.28 blue:0.32 alpha:1.0];
-        g_vj.perfLabel.stringValue = [NSString stringWithFormat:@"\u25CF REC %02d:%02d · %.0f FPS · %.0f\u00D7%.0f",
-                                      mm, ss, u->fps, u->width, u->height];
-        set_btn_style(g_vj.recButton, @"[R] Stop Rec", [NSColor colorWithRed:1.0 green:0.32 blue:0.35 alpha:1.0]);
-    } else if (now < g_vj.savedToastUntil && g_vj.savedClipName[0] != '\0') {
+        g_vj.perfLabel.stringValue = [NSString stringWithFormat:@"\u25CF REC %02d:%02d · %.0f FPS · %.0f\u00D7%.0f · %@ %.2f",
+                                      mm, ss, u->fps, u->width, u->height, edrTag, g_vj.edrHeadroom];
+        set_btn_style(g_vj.recButton, @"[R] Stop", [NSColor colorWithRed:1.0 green:0.32 blue:0.35 alpha:1.0]);
+    } else if (recOutcome == VJ_REC_OUTCOME_SAVING) {
+        g_vj.perfLabel.textColor = goldCol;
+        g_vj.perfLabel.stringValue = [NSString stringWithFormat:@"\u25CF SAVING\u2026 · %.0f FPS · %.0f\u00D7%.0f",
+                                      u->fps, u->width, u->height];
+        set_btn_style(g_vj.recButton, @"[R] Saving", goldCol);
+    } else if (recOutcome == VJ_REC_OUTCOME_SAVED && now < g_vj.savedToastUntil && g_vj.savedClipName[0] != '\0') {
         g_vj.perfLabel.textColor = [NSColor colorWithRed:0.30 green:0.96 blue:0.58 alpha:1.0];
         g_vj.perfLabel.stringValue = [NSString stringWithFormat:@"\u2713 SAVED %s", g_vj.savedClipName];
-        set_btn_style(g_vj.recButton, @"[R] Rec", dimCol);
+        set_btn_style(g_vj.recButton, @"[R] Record", dimCol);
+    } else if (recOutcome == VJ_REC_OUTCOME_FAILED && now < g_vj.savedToastUntil) {
+        g_vj.perfLabel.textColor = [NSColor colorWithRed:1.0 green:0.32 blue:0.35 alpha:1.0];
+        g_vj.perfLabel.stringValue = @"\u2715 SAVE FAILED";
+        set_btn_style(g_vj.recButton, @"[R] Record", dimCol);
     } else {
         g_vj.perfLabel.textColor = [NSColor colorWithWhite:0.74 alpha:1.0];
         if (g_vj.padConnected) {
-            g_vj.perfLabel.stringValue = [NSString stringWithFormat:@"PAD · %.0f FPS · %.0f\u00D7%.0f · %.0f BPM · %.1f\u00D7",
-                                          u->fps, u->width, u->height, bpm, u->intensity];
+            g_vj.perfLabel.stringValue = [NSString stringWithFormat:@"PAD · %.0f FPS · %.0f\u00D7%.0f · %.0f BPM · %@",
+                                          u->fps, u->width, u->height, bpm, edrTag];
         } else {
-            g_vj.perfLabel.stringValue = [NSString stringWithFormat:@"%.0f FPS · %.0f\u00D7%.0f · %.0f BPM · %.1f\u00D7",
-                                          u->fps, u->width, u->height, bpm, u->intensity];
+            g_vj.perfLabel.stringValue = [NSString stringWithFormat:@"%.0f FPS · %.0f\u00D7%.0f · %.0f BPM · %@",
+                                          u->fps, u->width, u->height, bpm, edrTag];
         }
-        set_btn_style(g_vj.recButton, @"[R] Rec", dimCol);
+        set_btn_style(g_vj.recButton, @"[R] Record", dimCol);
     }
 }
 
 static void ensure_hdr_textures(uint32_t outW, uint32_t outH) {
     if (outW < 64) outW = 64;
     if (outH < 64) outH = 64;
-    // Cap internal 48-step 3D raymarch resolution to <= 1536px wide (exact aspect ratio)
-    // so fullscreen Retina 3420x2146 runs silky 50-60 FPS while compositing crisp at full Retina!
+    // Cap internal 3D raymarch resolution (default 1536px wide, tunable via HYPERFLUX_RM_MAX_W)
+    // so fullscreen 4K60 stays smooth while compositing crisp at full drawable resolution.
+    uint32_t maxRmW = 1536u;
+    const char *rmEnv = getenv("HYPERFLUX_RM_MAX_W");
+    if (rmEnv && rmEnv[0] != '\0') {
+        int parsed = atoi(rmEnv);
+        if (parsed >= 320 && parsed <= 3840) {
+            maxRmW = (uint32_t)parsed;
+        }
+    }
     uint32_t rmW = outW;
     uint32_t rmH = outH;
-    if (rmW > 1536u) {
-        double scale = 1536.0 / (double)rmW;
-        rmW = 1536u;
+    if (rmW > maxRmW) {
+        double scale = (double)maxRmW / (double)rmW;
+        rmW = maxRmW;
         rmH = (uint32_t)((double)rmH * scale);
         if (rmH < 64) rmH = 64;
     }
@@ -664,9 +1296,29 @@ int32_t vj_open_window(uint32_t w, uint32_t h, uint32_t fullscreen) {
         MTLRenderPipelineDescriptor *cpDesc = [[MTLRenderPipelineDescriptor alloc] init];
         cpDesc.vertexFunction = [lib newFunctionWithName:@"fullscreen_vs"];
         cpDesc.fragmentFunction = [lib newFunctionWithName:@"composite_fs"];
-        cpDesc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        cpDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
         g_vj.compositePipe = [g_vj.device newRenderPipelineStateWithDescriptor:cpDesc error:&err];
-        if (!g_vj.compositePipe) return -6;
+        if (!g_vj.compositePipe) {
+            fprintf(stderr, "hyperflux: composite_fs pipeline error: %s\n",
+                    err ? err.localizedDescription.UTF8String : "unknown");
+            return -6;
+        }
+
+        id<MTLFunction> fnRecord = [lib newFunctionWithName:@"record_fs"];
+        if (!fnRecord) {
+            fprintf(stderr, "hyperflux: record_fs missing from Metal library\n");
+            return -7;
+        }
+        MTLRenderPipelineDescriptor *rcDesc = [[MTLRenderPipelineDescriptor alloc] init];
+        rcDesc.vertexFunction = [lib newFunctionWithName:@"fullscreen_vs"];
+        rcDesc.fragmentFunction = fnRecord;
+        rcDesc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        g_vj.recordPipe = [g_vj.device newRenderPipelineStateWithDescriptor:rcDesc error:&err];
+        if (!g_vj.recordPipe) {
+            fprintf(stderr, "hyperflux: record_fs pipeline error: %s\n",
+                    err ? err.localizedDescription.UTF8String : "unknown");
+            return -7;
+        }
 
         g_vj.particleBuf = [g_vj.device newBufferWithLength:sizeof(VjParticle) * VJ_PARTICLE_COUNT
                                                     options:MTLResourceStorageModeShared];
@@ -716,9 +1368,31 @@ int32_t vj_open_window(uint32_t w, uint32_t h, uint32_t fullscreen) {
 
         g_vj.layer = (CAMetalLayer *)g_vj.view.layer;
         g_vj.layer.device = g_vj.device;
-        g_vj.layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        g_vj.layer.pixelFormat = MTLPixelFormatRGBA16Float;
         g_vj.layer.framebufferOnly = YES;
         g_vj.layer.displaySyncEnabled = YES;
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB);
+        if (cs) {
+            g_vj.layer.colorspace = cs;
+            CGColorSpaceRelease(cs);
+        }
+        update_display_edr(YES);
+
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        g_vj.screenObs = [nc addObserverForName:NSWindowDidChangeScreenNotification
+                                         object:g_vj.window
+                                          queue:nil
+                                     usingBlock:^(NSNotification *note) {
+            (void)note;
+            update_display_edr(YES);
+        }];
+        g_vj.screenParamsObs = [nc addObserverForName:NSApplicationDidChangeScreenParametersNotification
+                                               object:nil
+                                                queue:nil
+                                           usingBlock:^(NSNotification *note) {
+            (void)note;
+            update_display_edr(YES);
+        }];
 
         CGFloat scale = g_vj.window.backingScaleFactor > 0.0 ? g_vj.window.backingScaleFactor : 2.0;
         g_vj.layer.contentsScale = scale;
@@ -734,9 +1408,25 @@ int32_t vj_open_window(uint32_t w, uint32_t h, uint32_t fullscreen) {
         }
 
         g_vj.lastTime = CACurrentMediaTime();
+        g_vj.lastPointerMoveHostTime = g_vj.lastTime;
+        g_vj.cursorHidden = NO;
+        g_vj.sleepActivity = [[NSProcessInfo processInfo]
+            beginActivityWithOptions:(NSActivityIdleDisplaySleepDisabled | NSActivityUserInitiated)
+                              reason:@"Hyperflux active VJ performance"];
         g_vj.lastHudUpdate = 0.0;
         g_vj.smoothFps = 60.0f;
         g_vj.ready = YES;
+        vj_pacing_init_if_needed();
+        if (!g_pacing.require4kFs && g_pacing.recRequested && !vj_rec_is_active()) {
+            char outPath[512] = {0};
+            int32_t rc = vj_rec_start((__bridge void *)g_vj.device,
+                                      (uint32_t)g_vj.layer.drawableSize.width,
+                                      (uint32_t)g_vj.layer.drawableSize.height,
+                                      outPath, sizeof(outPath));
+            if (rc != 0 || !vj_rec_is_active()) {
+                vj_pacing_mark_rec_start_failed(rc);
+            }
+        }
         vj_gamepad_start();
         return 0;
     }
@@ -760,7 +1450,8 @@ int32_t vj_poll_events(VjInput *out) {
         cleared.scene_key = -1;
         g_vj.view.pendingInput = cleared;
 
-        if (g_vj.delegate.closed) {
+        vj_pacing_service_main_thread();
+        if (g_vj.delegate.closed || vj_pacing_should_autoquit()) {
             cur.quit = 1;
         }
 
@@ -787,27 +1478,41 @@ int32_t vj_poll_events(VjInput *out) {
         cur.height = ph;
         cur.dt_sec = (float)dt;
         cur.fps = g_vj.smoothFps;
-        cur.pointer_x = g_vj.view.pointerX;
-        cur.pointer_y = g_vj.view.pointerY;
-        if (g_vj.view.pointerInside) cur.flags |= 1u;
+        // Signal pointer steering ONLY on actual mouse motion (never parked cursor, scroll, or resize).
+        if (g_vj.view.pointerMoved) {
+            cur.pointer_x = g_vj.view.pointerX;
+            cur.pointer_y = g_vj.view.pointerY;
+            cur.flags |= 1u;
+            g_vj.view.pointerMoved = NO;
+            g_vj.lastPointerMoveHostTime = now;
+            if (g_vj.cursorHidden) {
+                [NSCursor unhide];
+                g_vj.cursorHidden = NO;
+            }
+        } else {
+            cur.pointer_x = 0.0f;
+            cur.pointer_y = 0.0f;
+        }
 
-        // Poll Bluetooth Game Controller (GameController.framework)
-        float padRollRate = 0.0f;
-        float padBlackout = 0.0f;
-        vj_gamepad_poll(&cur, (float)dt, &padRollRate, &padBlackout, g_vj.padName, sizeof(g_vj.padName));
-        g_vj.padConnected = ((cur.flags & 128u) != 0u);
-        g_vj.padRollRate = padRollRate;
-        g_vj.padExtraRoll += padRollRate * (float)dt;
-        g_vj.padBlackout = padBlackout;
+        // Hide idle cursor in fullscreen after 2 s (S4); unhide on motion or leaving fullscreen.
+        BOOL isFsPoll = g_vj.window && ((g_vj.window.styleMask & NSWindowStyleMaskFullScreen) != 0);
+        if (isFsPoll && !g_vj.cursorHidden && (now - g_vj.lastPointerMoveHostTime) > 2.0) {
+            [NSCursor hide];
+            g_vj.cursorHidden = YES;
+        } else if (!isFsPoll && g_vj.cursorHidden) {
+            [NSCursor unhide];
+            g_vj.cursorHidden = NO;
+        }
 
-        // Handle [R] Record MP4 + System Audio toggle right on the native side
+        // Poll Bluetooth Game Controller (GameController.framework) — raw state only, Blood owns mapping
+        vj_gamepad_poll(&cur, g_vj.padName, sizeof(g_vj.padName));
+        g_vj.padConnected = (cur.connected != 0u);
+
+        // Handle [R] Record MP4 + System Audio toggle right on the native side.
+        // HUD outcome (SAVING / SAVED / SAVE FAILED) is driven by vj_rec_get_outcome().
         if ((cur.flags & 2u) != 0u) {
             if (vj_rec_is_active()) {
-                char saved[512] = {0};
-                vj_rec_stop(saved, sizeof(saved));
-                const char *base = strrchr(saved, '/');
-                snprintf(g_vj.savedClipName, sizeof(g_vj.savedClipName), "%s", base ? (base + 1) : saved);
-                g_vj.savedToastUntil = CACurrentMediaTime() + 4.5;
+                vj_rec_stop(NULL, 0);
             } else {
                 char outPath[512] = {0};
                 vj_rec_start((__bridge void *)g_vj.device, pw, ph, outPath, sizeof(outPath));
@@ -823,6 +1528,7 @@ int32_t vj_render_frame(const VjFrame *frame) {
     @autoreleasepool {
         id<CAMetalDrawable> drawable = [g_vj.layer nextDrawable];
         if (!drawable) {
+            g_vj.drawableNilCount++;
             return 0;
         }
         uint32_t w = (uint32_t)drawable.texture.width;
@@ -832,11 +1538,37 @@ int32_t vj_render_frame(const VjFrame *frame) {
         VjFrame u = *frame;
         u.width = (float)w;
         u.height = (float)h;
-        u.cam_roll += g_vj.padExtraRoll;
-        if (g_vj.padBlackout > u.blackout) {
-            u.blackout = g_vj.padBlackout;
-        }
+        float headroom = current_edr_headroom();
+        g_vj.edrHeadroom = headroom;
         update_hud_text(&u);
+
+        double frameNow = CACurrentMediaTime();
+        if (g_vj.lastFrameHostTime > 0.0) {
+            record_frame_interval(frameNow - g_vj.lastFrameHostTime, w, h);
+        }
+        g_vj.lastFrameHostTime = frameNow;
+
+        static int diagChecked = 0;
+        static BOOL diagOn = NO;
+        if (!diagChecked) {
+            diagChecked = 1;
+            const char *env = getenv("HYPERFLUX_DIAG");
+            diagOn = (env && env[0] != '\0' && env[0] != '0');
+        }
+        if (diagOn && (frameNow - g_vj.lastDiagTime) >= 1.0) {
+            g_vj.lastDiagTime = frameNow;
+            BOOL isFsDiag = g_vj.window && ((g_vj.window.styleMask & NSWindowStyleMaskFullScreen) != 0);
+            uint32_t rmW = g_vj.hdrTex[0] ? (uint32_t)g_vj.hdrTex[0].width : 0u;
+            uint32_t rmH = g_vj.hdrTex[0] ? (uint32_t)g_vj.hdrTex[0].height : 0u;
+            fprintf(stderr,
+                    "hyperflux: diag_render blackout=%.3f energy=%.3f in_lvl=%.3f src=%u mode=%u "
+                    "edr=%.2f nil_drawables=%llu gpu_err=%llu rm=%ux%u out=%ux%u rec=%d hud=%u fs=%d sleep_lock=%d\n",
+                    u.blackout, u.energy, u.input_level, u.audio_source, u.audio_mode,
+                    headroom, (unsigned long long)g_vj.drawableNilCount,
+                    (unsigned long long)atomic_load_explicit(&g_vj.gpuErrorCount, memory_order_relaxed),
+                    rmW, rmH, w, h, vj_rec_is_active(), u.hud_visible,
+                    isFsDiag ? 1 : 0, g_vj.sleepActivity ? 1 : 0);
+        }
 
         uint32_t prevIdx = g_vj.hdrIdx;
         uint32_t currIdx = 1u - prevIdx;
@@ -890,13 +1622,21 @@ int32_t vj_render_frame(const VjFrame *frame) {
             id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
             [enc setRenderPipelineState:g_vj.compositePipe];
             [enc setFragmentBytes:&u length:sizeof(VjFrame) atIndex:0];
+            [enc setFragmentBytes:&headroom length:sizeof(float) atIndex:1];
             [enc setFragmentTexture:g_vj.hdrTex[currIdx] atIndex:0];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
             [enc endEncoding];
         }
 
-        // If recording is active, render clean HUD-free composite into recordTex & blit zero-copy to AVAssetWriter!
-        if (vj_rec_is_active() && g_vj.recordTex) {
+        // Open pacing gate (and start capture if requested) BEFORE the recording pass so
+        // frame 1's snapRec matches whether recordPipe actually ran (T9-c).
+        BOOL isFullscreen = g_vj.window && ((g_vj.window.styleMask & NSWindowStyleMaskFullScreen) != 0);
+        BOOL pacingReady = vj_pacing_check_gate_and_maybe_start_rec(w, h, isFullscreen);
+        BOOL didRecordThisFrame = NO;
+
+        // If recording is active, render clean HUD-free SDR composite into recordTex & blit zero-copy to AVAssetWriter!
+        if (vj_rec_is_active() && g_vj.recordTex && g_vj.recordPipe) {
+            didRecordThisFrame = YES;
             VjFrame cleanU = u;
             cleanU.hud_visible = 0u;
             MTLRenderPassDescriptor *rrp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -905,7 +1645,7 @@ int32_t vj_render_frame(const VjFrame *frame) {
             rrp.colorAttachments[0].storeAction = MTLStoreActionStore;
 
             id<MTLRenderCommandEncoder> renc = [cb renderCommandEncoderWithDescriptor:rrp];
-            [renc setRenderPipelineState:g_vj.compositePipe];
+            [renc setRenderPipelineState:g_vj.recordPipe];
             [renc setFragmentBytes:&cleanU length:sizeof(VjFrame) atIndex:0];
             [renc setFragmentTexture:g_vj.hdrTex[currIdx] atIndex:0];
             [renc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
@@ -914,6 +1654,31 @@ int32_t vj_render_frame(const VjFrame *frame) {
             vj_rec_submit_texture((__bridge void *)cb, (__bridge void *)g_vj.recordTex);
         }
 
+        if (pacingReady && vj_pacing_is_enabled()) {
+            uint32_t snapRmW = g_vj.hdrTex[currIdx] ? (uint32_t)g_vj.hdrTex[currIdx].width : 0u;
+            uint32_t snapRmH = g_vj.hdrTex[currIdx] ? (uint32_t)g_vj.hdrTex[currIdx].height : 0u;
+            uint32_t snapOutW = w;
+            uint32_t snapOutH = h;
+            BOOL snapFs = isFullscreen;
+            BOOL snapRec = didRecordThisFrame;
+            float snapEdr = headroom;
+            [drawable addPresentedHandler:^(id<MTLDrawable> _Nonnull presented) {
+                vj_pacing_record_sample(presented.presentedTime,
+                                        snapRmW, snapRmH, snapOutW, snapOutH,
+                                        snapFs, snapRec, snapEdr);
+            }];
+        }
+
+        [cb addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull completed) {
+            if (completed.status == MTLCommandBufferStatusError) {
+                uint64_t errs = atomic_fetch_add_explicit(&g_vj.gpuErrorCount, 1u, memory_order_relaxed) + 1u;
+                if (errs <= 5u || (errs % 60u) == 0u) {
+                    fprintf(stderr, "hyperflux: Metal command buffer error #%llu: %s\n",
+                            (unsigned long long)errs,
+                            completed.error ? completed.error.localizedDescription.UTF8String : "unknown");
+                }
+            }
+        }];
         [cb presentDrawable:drawable];
         [cb commit];
         return 0;
@@ -922,13 +1687,27 @@ int32_t vj_render_frame(const VjFrame *frame) {
 
 void vj_close_window(void) {
     @autoreleasepool {
-        vj_gamepad_stop();
         if (vj_rec_is_active()) {
             vj_rec_stop(NULL, 0);
         }
+        vj_rec_wait_finalize();
+        vj_pacing_finish_on_close();
+        if (g_vj.cursorHidden) {
+            [NSCursor unhide];
+            g_vj.cursorHidden = NO;
+        }
+        if (g_vj.sleepActivity) {
+            [[NSProcessInfo processInfo] endActivity:g_vj.sleepActivity];
+            g_vj.sleepActivity = nil;
+        }
+        vj_gamepad_stop();
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        if (g_vj.screenObs) { [nc removeObserver:g_vj.screenObs]; g_vj.screenObs = nil; }
+        if (g_vj.screenParamsObs) { [nc removeObserver:g_vj.screenParamsObs]; g_vj.screenParamsObs = nil; }
         g_vj.ready = NO;
         g_vj.hudBar = nil;
         g_vj.audioLabel = nil;
+        g_vj.moodEnergyLabel = nil;
         g_vj.sceneLabel = nil;
         g_vj.perfLabel = nil;
         g_vj.hintLabel = nil;
@@ -956,6 +1735,11 @@ void vj_close_window(void) {
         g_vj.hdrTex[1] = nil;
         g_vj.recordTex = nil;
         g_vj.particleBuf = nil;
+        g_vj.recordPipe = nil;
+        g_vj.compositePipe = nil;
+        g_vj.particlePipe = nil;
+        g_vj.raymarchPipe = nil;
+        g_vj.particleCompute = nil;
         g_vj.queue = nil;
         g_vj.device = nil;
     }

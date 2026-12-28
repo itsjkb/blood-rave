@@ -1,6 +1,6 @@
 # Blood Dev & Project Cheatsheet (`v0.0.22`)
 
-Quick reference for future sessions in `/Users/jkb/Projects/blood-game` so you don't have to re-read Blood's SDK/UI sources.
+Quick reference for future sessions in this repository so you don't have to re-read Blood's SDK/UI sources.
 
 ---
 
@@ -41,7 +41,7 @@ In `package.blood`:
 ```blood
 Package {
     name: "hyperflux"
-    version: "0.1.0"
+    version: "1.0.0"
     entry: "hyperflux.main"
     ffi: .Some { value: Ffi {
         symbols: ["vj_*"]
@@ -114,18 +114,46 @@ pub fn main() -> u8 {
 
 ## 5. Project Map
 
-- **`hyperflux/` (4K Metal VJ Engine, ~265 KB binary)** — Blood audio/autopilot engine + native 4-pass 4K Metal renderer + macOS CoreAudio System Audio Tap + Bluetooth/USB-C GameController:
-  - `hyperflux/audio.blood` — Live System Audio Tap / Mic + 128 BPM Club Synth fallback + 3-band percussion flux detector (`@budget(max_heap_allocs: 0)`).
-  - `hyperflux/autopilot.blood` — Perpetual Auto-VJ autopilot (8 cross-morphing 3D SDF worlds, 8 HDR palettes, 32-slice pulse history, mouse/controller steering, scroll intensity).
-  - `hyperflux/main.blood` — `VjNative` FFI loop + zero-alloc & live-audio unit tests.
-  - `hyperflux/native/vj_audio.m` — CoreAudio Process Tap + `AudioQueue` fallback + `vDSP` 1024-pt FFT.
-  - `hyperflux/native/vj_recorder.m` — Zero-copy `CVMetalTextureCache` + `AVAssetWriter` H.264/AAC `.mp4` clip recorder.
-  - `hyperflux/native/vj_gamepad.m` — macOS `GameController.framework` Bluetooth/USB-C gamepad support (Xbox/DualSense/Switch Pro/8BitDo; no record binding on controller).
-  - `hyperflux/native/vj_metal.m` — 4K Metal host + clickable frosted-glass HUD + mouse/keyboard/gamepad input.
-  - `hyperflux/native/vj_shaders.metal` — 16,384 GPU compute particles, 8 raymarched 3D worlds (4 geometric + 4 organic), traveling 3D pulse wave, ping-pong feedback, bass-gated bloom, chromatic aberration, ACES tonemap.
+- **`hyperflux/` (Blood Rave VJ instrument)** — Blood audio/autopilot engine + native Metal renderer + CoreAudio system audio tap + GameController:
+  - `hyperflux/audio.blood` — Live system audio / mic + 128 BPM synth fallback + 3-band percussion detector (`@budget(max_heap_allocs: 0)`).
+  - `hyperflux/autopilot.blood` — Auto-VJ, 12 worlds, 8 palettes, 4 moods, 9 energy stops, and **all pad gesture mapping** (`apply_gamepad_input`).
+  - `hyperflux/main.blood` — `VjNative` FFI loop + unit tests.
+  - `hyperflux/native/vj_abi.h` — Shared `VjInput` / `VjFrame` layout. Keep C, Blood and Metal in step.
+  - `hyperflux/native/vj_audio.m` — CoreAudio process tap + `AudioQueue` fallback + `vDSP` FFT.
+  - `hyperflux/native/vj_recorder.m` — `AVAssetWriter` H.264/AAC `.mp4` recorder.
+  - `hyperflux/native/vj_gamepad.m` — Raw pad state only (axes, triggers, button bits).
+  - `hyperflux/native/vj_metal.m` — Metal host, `H`-toggled operator panel, keyboard/mouse input.
+  - `hyperflux/native/vj_shaders.metal` — Compute particles, 12 raymarched worlds, mood treatments, feedback, composite and record passes.
   - **Rebuild shaders + binary:**
     ```sh
     cd hyperflux/native && xxd -i vj_shaders.metal > vj_shaders_inc.h && cd ..
-    blood lint && blood test && blood build -o ./hyperflux
+    blood check && blood test && blood lint && blood build -o ./hyperflux
     ./hyperflux
     ```
+
+---
+
+## 6. Performance Controls (quick card)
+
+Full tables, setup and troubleshooting: [`README.md`](README.md).
+
+| Pad | Action | Keyboard |
+|---|---|---|
+| Left stick | Steer | Mouse move |
+| Right stick X / Y | Spin / zoom | — |
+| `LT` / `RT` | Dim / bloom + particles | `B` latches blackout |
+| `A` / Guide | Drop | `Space`, click |
+| `B` | Palette | `P` |
+| `X` tap | Color spread | `C` |
+| `Y` | Resume Auto | `0` |
+| `LB` / `RB` (both = 1.00×) | Energy down / up | Scroll (continuous) |
+| D-pad L / R / U / D | Mirror / kaleido / tile / warp | `X` / `K` / `T` / `W` |
+| `L3` / `R3` | Recenter / neon edges | — / `N` |
+| Menu | Clear FX | `Z` |
+| View or `L3`+`X` | Particle pulse | — |
+| Share or `L3`+`B` | Invert once | — |
+| Hold `X` + `LB` / `RB` | Previous / next world | `←` / `→` |
+| Hold `X` + D-pad U / L / R / D | Jungle / Lounge / Club / Industrial | `Shift+1` / `2` / `3` / `4` |
+| — | Panel / record / fullscreen / audio mode | `H` / `R` / `F` / `M` |
+
+Energy stops: `0.40 0.55 0.70 0.85 1.00 1.20 1.45 1.80 2.20`. Hold a modifier **before** the chorded button.
