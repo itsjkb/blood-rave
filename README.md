@@ -1,39 +1,84 @@
-# blood-rave
+<h1 align="center">Blood Rave</h1>
 
-**Blood Rave** (the `bloodrave` binary) is a sound-reactive macOS VJ instrument written in [Blood](https://blood-lang.org) (`v0.0.22`) with a native Metal renderer. Play it with an Xbox pad, keyboard and mouse, or leave Auto-VJ to run the set. There are no objectives or scores.
+<p align="center"><strong>A live VJ instrument for macOS, built with Blood and Metal</strong></p>
 
-## What it does
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#moods">Gallery</a> ·
+  <a href="#xbox-controller">Xbox</a> ·
+  <a href="#keyboard-and-mouse">Keyboard</a> ·
+  <a href="#recording">Recording</a> ·
+  <a href="#troubleshooting">Troubleshooting</a>
+</p>
 
-- **12 raymarched 3D worlds**: Tunnel, Fractal, Lattice, Vortex, Jelly, Coral, Nebula, Mycelia, Laser, Circuit, Flux, Eclipse.
-- **4 moods** that reshape every world, and **9 energy levels** from 0.40× to 2.20×.
-- **8 palettes**, four color spreads, stacked display FX and 16,384 GPU particles.
-- **Live audio**: macOS system audio tap, with microphone and built-in synth fallbacks.
-- **Clip recording**: H.264 video with AAC audio, without the operator panel.
-- **HDR (EDR) output** where the display offers headroom, SDR otherwise.
+![Eclipse in Berghain Industrial, a glowing red octagonal rim surrounded by particles in deep black space](docs/screenshots/eclipse.jpg)
+
+<p align="center"><strong>12 worlds &nbsp; · &nbsp; 4 moods &nbsp; · &nbsp; 9 energy levels &nbsp; · &nbsp; 8 palettes</strong></p>
+
+Play music on your Mac and watch **Auto-VJ** move through sound-reactive 3D worlds. Take over with an Xbox controller or keyboard to steer the camera, layer effects and time a blackout to the drop. Press <kbd>0</kbd> to hand the set back to Auto-VJ.
 
 ## Quick start
 
-Requirements: macOS 15+ on Apple Silicon, Xcode Command Line Tools (`clang` 16+) and Blood `v0.0.22`.
+You’ll need **macOS 15+ on Apple Silicon**, Xcode Command Line Tools with Clang 16+ and [Blood v0.0.22](https://blood-lang.org).
+
+From the repository root, build and launch the app.
 
 ```sh
 cd bloodrave
-# Only after editing native/vj_shaders.metal:
-# (cd native && xxd -i vj_shaders.metal > vj_shaders_inc.h)
 blood check && blood test && blood lint && blood build -o ./bloodrave
 ./bloodrave
 ```
 
-Run it from the `bloodrave/` directory, because clips are saved to `recordings/` under the current directory.
+1. **Play a track.** Allow your terminal to capture system audio if macOS prompts you. Press <kbd>H</kbd> to see the active [audio source](#audio).
+2. **Choose a display.** Move the window to your screen or TV and press <kbd>F</kbd> for fullscreen. Blood Rave uses HDR via EDR where available and falls back to SDR.
+3. **Try the controls.** Press <kbd>9</kbd> for Laser, then <kbd>Shift</kbd> + <kbd>3</kbd> for Vegas Club. Press <kbd>Space</kbd> on the next kick to fire a shockwave.
 
-1. **Allow audio access.** If macOS asks, allow the terminal app you launched from to record system audio (or use the microphone).
-2. **Play some music** on the Mac.
-3. **Connect the pad** over Bluetooth or USB-C, before or after launch.
-4. **Go fullscreen** with `F`. For a TV, move the window to the TV first.
-5. **Check the panel** with `H`, then press `H` again to hide it.
+The app starts windowed in Tulum Jungle at 1.00× energy with Auto-VJ on and the panel hidden. The display stays awake during playback. The fullscreen cursor hides after two seconds of inactivity.
 
-It starts windowed, with the panel hidden, in Auto-VJ, Tulum Jungle and 1.00× energy. While it runs, the display will not idle-sleep. In fullscreen the cursor hides after 2 s without mouse movement.
+<details>
+<summary>Building after a Metal shader edit</summary>
+
+From inside `bloodrave/`, regenerate the embedded shader before rebuilding.
+
+```sh
+(cd native && xxd -i vj_shaders.metal > vj_shaders_inc.h)
+blood build -o ./bloodrave
+```
+
+</details>
 
 ## Moods
+
+A **world** sets the geometry. A **mood** changes how it moves and catches the light. Mix any world with any mood, or try one of these pairings.
+
+<table>
+  <tr>
+    <td width="50%">
+      <a href="docs/screenshots/jelly.jpg"><img src="docs/screenshots/jelly.jpg" alt="A translucent green jellyfish trails glowing filaments through a field of jade and amber orbs"></a><br>
+      <strong>Tulum Jungle · Jelly</strong><br>
+      <kbd>5</kbd> then <kbd>Shift</kbd> + <kbd>1</kbd>
+    </td>
+    <td width="50%">
+      <a href="docs/screenshots/nebula.jpg"><img src="docs/screenshots/nebula.jpg" alt="Soft copper and violet ribbons swirl into the dark center of Nebula"></a><br>
+      <strong>Velvet Lounge · Nebula</strong><br>
+      <kbd>7</kbd> then <kbd>Shift</kbd> + <kbd>2</kbd>
+    </td>
+  </tr>
+  <tr>
+    <td>
+      <a href="docs/screenshots/laser.jpg"><img src="docs/screenshots/laser.jpg" alt="Cyan beams fan up through magenta arches and sparks in Laser"></a><br>
+      <strong>Vegas Club · Laser</strong><br>
+      <kbd>9</kbd> then <kbd>Shift</kbd> + <kbd>3</kbd>
+    </td>
+    <td>
+      <a href="docs/screenshots/circuit.jpg"><img src="docs/screenshots/circuit.jpg" alt="Red light traces a corridor of black geometric panels in Circuit"></a><br>
+      <strong>Berghain Industrial · Circuit</strong><br>
+      <kbd>-</kbd> then <kbd>Shift</kbd> + <kbd>4</kbd>
+    </td>
+  </tr>
+</table>
+
+*Screenshots captured offscreen from the Metal renderer with simulated audio. The opening image shows Eclipse in Berghain Industrial.*
 
 | Mood | Keyboard | Pad (hold `X` first) | Look | Camera | Beat response |
 |---|---|---|---|---|---|
@@ -67,7 +112,7 @@ Stops: **0.40 · 0.55 · 0.70 · 0.85 · 1.00 · 1.20 · 1.45 · 1.80 · 2.20×*
 
 ## Xbox controller
 
-Sticks have a 15% radial dead zone.
+Connect over Bluetooth or USB-C before or after launch. Sticks have a 15% radial dead zone.
 
 | Input | Action |
 |---|---|
@@ -103,6 +148,17 @@ Hold the modifier **first**, then press the second button. A chord suppresses th
 macOS may reserve Share and Guide. Use `L3`+`B` and `A` instead. Recording has no pad binding.
 
 ## Keyboard and mouse
+
+World keys follow this order.
+
+| Key | World | Key | World | Key | World |
+|---|---|---|---|---|---|
+| `1` | Tunnel | `5` | Jelly | `9` | Laser |
+| `2` | Fractal | `6` | Coral | `-` | Circuit |
+| `3` | Lattice | `7` | Nebula | `=` | Flux |
+| `4` | Vortex | `8` | Mycelia | <kbd>&#92;</kbd> | Eclipse |
+
+### Performance keys
 
 | Input | Action |
 |---|---|
@@ -165,9 +221,11 @@ At launch the app uses the first source that starts: **system audio tap**, then 
 
 You cannot start a new clip during `SAVING…`: pressing `R` does nothing on screen, so wait for the result and press it again. Quitting stops any recording and waits (up to about 12 s) for the file to finish. The terminal's `Clip saved` line also reports written and dropped frames.
 
-Clips are saved as `recordings/bloodrave_YYYYMMDD_HHMMSS.mp4`. They are SDR, even on an HDR display, and never include the panel. Do not resize the window or switch fullscreen while recording.
+Run the app from the `bloodrave/` directory. Clips are saved relative to the current directory as `recordings/bloodrave_YYYYMMDD_HHMMSS.mp4`. They are SDR, even on an HDR display, and never include the panel. Do not resize the window or switch fullscreen while recording.
 
 ## Performance settings
+
+The Metal renderer draws raymarched worlds with 16,384 GPU particles. See the [visual design notes](DESIGN.md) for the lighting and movement of each mood.
 
 | Variable | Effect |
 |---|---|
@@ -195,10 +253,6 @@ For the five-minute 4K60 benchmark commands, see [`bloodrave/native/VALIDATION.m
 
 Build, tests and offscreen GPU renders were checked on an Apple M4. The physical Xbox pad, 98-inch HDR TV, a recorded clip's audio sync and M5 4K60 pacing are **not yet verified**. See the [validation log](bloodrave/native/VALIDATION.md).
 
-## License
-
-[MIT](LICENSE)
-
 ## Releases
 
 Blood Rave uses [Semantic Versioning](https://semver.org/) from 1.0.0 onward. The version in [package.blood](bloodrave/package.blood) is the application version. The Blood toolchain has its own version.
@@ -210,3 +264,7 @@ Blood Rave uses [Semantic Versioning](https://semver.org/) from 1.0.0 onward. Th
 | Backward-compatible fixes | Patch | 1.0.1 |
 
 For each release, choose the highest applicable bump and reset lower components to zero. Update the package version and [changelog](CHANGELOG.md) in the release PR. Run the build and tests, then tag the merged commit on `main` as `vMAJOR.MINOR.PATCH`. Never reuse a published tag.
+
+## License
+
+[MIT](LICENSE)
