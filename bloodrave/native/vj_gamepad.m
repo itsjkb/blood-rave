@@ -1,7 +1,7 @@
 // Native macOS Bluetooth Game Controller support via GameController.framework.
 // Delivers raw clamped analog axes (no native dead zone; Blood owns filtering)
 // and button bitmasks (held/pressed/released/connected) into VjInput.
-// Supports hot-plugging and clean disconnect/reconnect reset while Hyperflux runs.
+// Supports hot-plugging and clean disconnect/reconnect reset while Blood Rave runs.
 
 #include "vj_abi.h"
 
@@ -49,14 +49,14 @@ static void pick_active_controller(void) {
                 if (@available(macOS 11.0, *)) {
                     hasHome = (c.extendedGamepad.buttonHome != nil);
                 }
-                fprintf(stderr, "hyperflux: Gamepad connected -> %s (share=%d home=%d)\n",
+                fprintf(stderr, "bloodrave: Gamepad connected -> %s (share=%d home=%d)\n",
                         name.UTF8String, hasShare ? 1 : 0, hasHome ? 1 : 0);
             }
             return;
         }
     }
     if (g_pad.active) {
-        fprintf(stderr, "hyperflux: Gamepad disconnected\n");
+        fprintf(stderr, "bloodrave: Gamepad disconnected\n");
         g_pad.active = nil;
         g_pad.justConnected = NO;
         g_pad.swapPendingDisconnect = NO;

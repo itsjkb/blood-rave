@@ -1,4 +1,4 @@
-// Live macOS Audio Engine for Hyperflux:
+// Live macOS Audio Engine for Blood Rave:
 //   1. Primary: macOS 14.2+ CoreAudio Global Process Tap (captures ALL system audio playing on
 //      your Mac — Spotify, Apple Music, YouTube, DJ software — even on headphones, zero drivers!)
 //   2. Fallback: AudioToolbox AudioQueue default input (Microphone / BlackHole)
@@ -80,7 +80,7 @@ static bool vj_audio_diag_on(void) {
     static bool on = false;
     if (!checked) {
         checked = 1;
-        const char *env = getenv("HYPERFLUX_DIAG");
+        const char *env = getenv("BLOODRAVE_DIAG");
         on = (env && env[0] != '\0' && env[0] != '0');
     }
     return on;
@@ -253,19 +253,19 @@ static bool try_start_system_audio_tap(VjAudioEngine *eng) {
     if (@available(macOS 14.2, *)) {
         @autoreleasepool {
             CATapDescription *tapDesc = [[CATapDescription alloc] initMonoGlobalTapButExcludeProcesses:@[]];
-            tapDesc.name = @"Hyperflux System Audio Tap";
+            tapDesc.name = @"Blood Rave System Audio Tap";
             tapDesc.muteBehavior = CATapUnmuted;
             tapDesc.privateTap = YES;
 
             AudioObjectID tapID = kAudioObjectUnknown;
             OSStatus st = AudioHardwareCreateProcessTap(tapDesc, &tapID);
             if (st != noErr || tapID == kAudioObjectUnknown) {
-                fprintf(stderr, "hyperflux: System Audio Tap unavailable (OSStatus %d)\n", (int)st);
+                fprintf(stderr, "bloodrave: System Audio Tap unavailable (OSStatus %d)\n", (int)st);
                 return false;
             }
 
             NSString *tapUID = tapDesc.UUID.UUIDString;
-            NSString *aggUID = [NSString stringWithFormat:@"com.hyperflux.systap.%@", [NSUUID UUID].UUIDString];
+            NSString *aggUID = [NSString stringWithFormat:@"com.bloodrave.systap.%@", [NSUUID UUID].UUIDString];
 
             // Look up default system output device UID so the aggregate device shares its hardware clock.
             AudioObjectID defaultOut = kAudioObjectUnknown;
@@ -292,7 +292,7 @@ static bool try_start_system_audio_tap(VjAudioEngine *eng) {
             }
 
             NSMutableDictionary *aggDict = [NSMutableDictionary dictionaryWithDictionary:@{
-                @kAudioAggregateDeviceNameKey: @"Hyperflux System Audio",
+                @kAudioAggregateDeviceNameKey: @"Blood Rave System Audio",
                 @kAudioAggregateDeviceUIDKey: aggUID,
                 @kAudioAggregateDeviceIsPrivateKey: @YES,
                 @kAudioAggregateDeviceIsStackedKey: @NO,
@@ -314,7 +314,7 @@ static bool try_start_system_audio_tap(VjAudioEngine *eng) {
             AudioObjectID aggID = kAudioObjectUnknown;
             st = AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)aggDict, &aggID);
             if (st != noErr || aggID == kAudioObjectUnknown) {
-                fprintf(stderr, "hyperflux: Aggregate tap device failed (OSStatus %d)\n", (int)st);
+                fprintf(stderr, "bloodrave: Aggregate tap device failed (OSStatus %d)\n", (int)st);
                 AudioHardwareDestroyProcessTap(tapID);
                 return false;
             }
@@ -322,7 +322,7 @@ static bool try_start_system_audio_tap(VjAudioEngine *eng) {
             AudioDeviceIOProcID procID = NULL;
             st = AudioDeviceCreateIOProcID(aggID, tap_io_proc, eng, &procID);
             if (st != noErr || !procID) {
-                fprintf(stderr, "hyperflux: Tap IOProc create failed (OSStatus %d)\n", (int)st);
+                fprintf(stderr, "bloodrave: Tap IOProc create failed (OSStatus %d)\n", (int)st);
                 AudioHardwareDestroyAggregateDevice(aggID);
                 AudioHardwareDestroyProcessTap(tapID);
                 return false;
@@ -351,7 +351,7 @@ static bool try_start_system_audio_tap(VjAudioEngine *eng) {
 
             st = AudioDeviceStart(aggID, procID);
             if (st != noErr) {
-                fprintf(stderr, "hyperflux: Tap AudioDeviceStart failed (OSStatus %d)\n", (int)st);
+                fprintf(stderr, "bloodrave: Tap AudioDeviceStart failed (OSStatus %d)\n", (int)st);
                 atomic_store(&eng->running, 0u);
                 atomic_store(&eng->backend_kind, 0u);
                 AudioDeviceDestroyIOProcID(aggID, procID);
@@ -540,7 +540,7 @@ static void vj_audio_try_recover(uint64_t now_ns, bool dev_changed, uint64_t age
     }
     g_audio.last_restart_attempt_ns = now_ns;
     uint64_t n = atomic_fetch_add_explicit(&g_audio.restart_count, 1u, memory_order_relaxed) + 1u;
-    fprintf(stderr, "hyperflux: audio recovery #%llu (reason=%s age_ms=%.0f attempt=%u)\n",
+    fprintf(stderr, "bloodrave: audio recovery #%llu (reason=%s age_ms=%.0f attempt=%u)\n",
             (unsigned long long)n, dev_changed ? "default_output_changed" : "callback_stall",
             (double)age_ns / 1e6, g_audio.consec_fail_restarts + 1u);
     // Keep the default-output listener installed across temporary recovery restarts.
@@ -550,7 +550,7 @@ static void vj_audio_try_recover(uint64_t now_ns, bool dev_changed, uint64_t age
     if (rc <= 0) {
         g_audio.consec_fail_restarts++;
     }
-    fprintf(stderr, "hyperflux: audio recovery #%llu result=%d consec_fails=%u\n",
+    fprintf(stderr, "bloodrave: audio recovery #%llu result=%d consec_fails=%u\n",
             (unsigned long long)n, rc, g_audio.consec_fail_restarts);
 }
 
@@ -600,7 +600,7 @@ int32_t vj_audio_read(VjAudioFrame *out) {
     if (g_audio.diag_enabled && (now_ns - g_audio.last_diag_ns) >= 1000000000ull) {
         g_audio.last_diag_ns = now_ns;
         fprintf(stderr,
-                "hyperflux: diag_audio backend=%u cb=%llu age_ms=%.1f stale=%d live=%u rms=%.4f peak=%.4f restarts=%llu nan=%llu\n",
+                "bloodrave: diag_audio backend=%u cb=%llu age_ms=%.1f stale=%d live=%u rms=%.4f peak=%.4f restarts=%llu nan=%llu\n",
                 out->backend_kind,
                 (unsigned long long)atomic_load_explicit(&g_audio.cb_count, memory_order_relaxed),
                 (double)age_ns / 1e6,

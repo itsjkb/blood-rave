@@ -1,5 +1,5 @@
-#ifndef HYPERFLUX_VJ_ABI_H
-#define HYPERFLUX_VJ_ABI_H
+#ifndef BLOODRAVE_VJ_ABI_H
+#define BLOODRAVE_VJ_ABI_H
 
 #include <stdint.h>
 #if !defined(__METAL_VERSION__)

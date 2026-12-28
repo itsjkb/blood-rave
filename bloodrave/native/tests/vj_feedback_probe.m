@@ -1,4 +1,4 @@
-// From hyperflux/native, on macOS with Metal:
+// From bloodrave/native, on macOS with Metal:
 // clang -fobjc-arc -O2 -framework Foundation -framework Metal tests/vj_feedback_probe.m -o /tmp/vj-feedback
 // /tmp/vj-feedback
 //

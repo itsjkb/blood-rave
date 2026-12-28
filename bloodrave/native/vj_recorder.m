@@ -1,6 +1,6 @@
 // Native Hardware-Accelerated MP4 (H.264 VideoToolbox + 256kbps AAC System Audio) Recorder.
 // Captures clean Metal GPU frames via CVMetalTextureCache (zero-copy IOSurface blit) and
-// muxes live CoreAudio System Audio Tap PCM in real time into hyperflux/recordings/*.mp4.
+// muxes live CoreAudio System Audio Tap PCM in real time into bloodrave/recordings/*.mp4.
 //
 // Each recording owns an immutable VjRecSession object captured strongly by every queued
 // audio, GPU-completion, and finalize block, so vj_rec_stop() never clears objects out
@@ -206,7 +206,7 @@ int32_t vj_rec_start(void *mtl_device, uint32_t width, uint32_t height, char *ou
         return 0;
     }
     if (atomic_load_explicit(&g_rec.finalizing, memory_order_acquire)) {
-        fprintf(stderr, "hyperflux: previous recording still finalizing; retry start shortly\n");
+        fprintf(stderr, "bloodrave: previous recording still finalizing; retry start shortly\n");
         return -6;
     }
     @autoreleasepool {
@@ -227,7 +227,7 @@ int32_t vj_rec_start(void *mtl_device, uint32_t width, uint32_t height, char *ou
         struct tm tmBuf;
         localtime_r(&t, &tmBuf);
         char fname[96];
-        snprintf(fname, sizeof(fname), "hyperflux_%04d%02d%02d_%02d%02d%02d.mp4",
+        snprintf(fname, sizeof(fname), "bloodrave_%04d%02d%02d_%02d%02d%02d.mp4",
                  tmBuf.tm_year + 1900, tmBuf.tm_mon + 1, tmBuf.tm_mday,
                  tmBuf.tm_hour, tmBuf.tm_min, tmBuf.tm_sec);
         NSString *fullPath = [dir stringByAppendingPathComponent:[NSString stringWithUTF8String:fname]];
@@ -237,7 +237,7 @@ int32_t vj_rec_start(void *mtl_device, uint32_t width, uint32_t height, char *ou
 
         AVAssetWriter *writer = [AVAssetWriter assetWriterWithURL:fileURL fileType:AVFileTypeMPEG4 error:&err];
         if (!writer || err) {
-            fprintf(stderr, "hyperflux: AVAssetWriter init failed: %s\n",
+            fprintf(stderr, "bloodrave: AVAssetWriter init failed: %s\n",
                     err ? err.localizedDescription.UTF8String : "unknown");
             return -2;
         }
@@ -282,7 +282,7 @@ int32_t vj_rec_start(void *mtl_device, uint32_t width, uint32_t height, char *ou
         aIn.expectsMediaDataInRealTime = YES;
 
         if (![writer canAddInput:vIn] || ![writer canAddInput:aIn]) {
-            fprintf(stderr, "hyperflux: cannot add AVAssetWriter inputs\n");
+            fprintf(stderr, "bloodrave: cannot add AVAssetWriter inputs\n");
             return -3;
         }
         [writer addInput:vIn];
@@ -290,12 +290,12 @@ int32_t vj_rec_start(void *mtl_device, uint32_t width, uint32_t height, char *ou
 
         CVMetalTextureCacheRef cache = NULL;
         if (CVMetalTextureCacheCreate(kCFAllocatorDefault, NULL, dev, NULL, &cache) != kCVReturnSuccess || !cache) {
-            fprintf(stderr, "hyperflux: CVMetalTextureCacheCreate failed\n");
+            fprintf(stderr, "bloodrave: CVMetalTextureCacheCreate failed\n");
             return -4;
         }
 
         if (![writer startWriting]) {
-            fprintf(stderr, "hyperflux: AVAssetWriter startWriting failed: %s\n",
+            fprintf(stderr, "bloodrave: AVAssetWriter startWriting failed: %s\n",
                     writer.error ? writer.error.localizedDescription.UTF8String : "unknown");
             CFRelease(cache);
             return -5;
@@ -321,7 +321,7 @@ int32_t vj_rec_start(void *mtl_device, uint32_t width, uint32_t height, char *ou
 
         os_unfair_lock_lock(&g_rec.stateLock);
         if (!g_rec.writeQueue) {
-            g_rec.writeQueue = dispatch_queue_create("com.hyperflux.recorder", DISPATCH_QUEUE_SERIAL);
+            g_rec.writeQueue = dispatch_queue_create("com.bloodrave.recorder", DISPATCH_QUEUE_SERIAL);
         }
         if (!g_rec.finalizeGroup) {
             g_rec.finalizeGroup = dispatch_group_create();
@@ -337,7 +337,7 @@ int32_t vj_rec_start(void *mtl_device, uint32_t width, uint32_t height, char *ou
         if (out_path && path_cap > 0) {
             snprintf(out_path, path_cap, "%s", fullPath.UTF8String);
         }
-        fprintf(stderr, "hyperflux: Recording started -> %s (%ux%u @ %.0fHz audio)\n",
+        fprintf(stderr, "bloodrave: Recording started -> %s (%ux%u @ %.0fHz audio)\n",
                 fullPath.UTF8String, encW, encH, sr);
         return 0;
     }
@@ -506,7 +506,7 @@ void vj_rec_stop(char *out_saved_path, uint32_t path_cap) {
             if (waitRc == 0 && writer.status == AVAssetWriterStatusCompleted) {
                 finalState = VJ_REC_OUTCOME_SAVED;
                 fprintf(stderr,
-                        "hyperflux: Clip saved -> %s (submitted=%llu video=%llu dropped=%llu alloc_fail=%llu discarded=%llu audio_bufs=%llu)\n",
+                        "bloodrave: Clip saved -> %s (submitted=%llu video=%llu dropped=%llu alloc_fail=%llu discarded=%llu audio_bufs=%llu)\n",
                         sess.outputPath ? sess.outputPath.UTF8String : "clip.mp4",
                         (unsigned long long)atomic_load_explicit(&sess->videoFramesSubmitted, memory_order_relaxed),
                         (unsigned long long)atomic_load_explicit(&sess->videoFramesWritten, memory_order_relaxed),
@@ -516,7 +516,7 @@ void vj_rec_stop(char *out_saved_path, uint32_t path_cap) {
                         (unsigned long long)atomic_load_explicit(&sess->audioBuffersWritten, memory_order_relaxed));
             } else {
                 atomic_store_explicit(&sess->writerFailed, 1, memory_order_release);
-                fprintf(stderr, "hyperflux: Recording finalize error: %s\n",
+                fprintf(stderr, "bloodrave: Recording finalize error: %s\n",
                         (waitRc != 0) ? "timeout" :
                         (writer.error ? writer.error.localizedDescription.UTF8String : "unknown"));
             }

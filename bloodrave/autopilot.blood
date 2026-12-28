@@ -1,7 +1,7 @@
 /// Perpetual Auto-VJ Autopilot: choreographs an endless, musically synchronized
 /// nightclub show across 12 3D worlds, 8 HDR palettes, 4 moods, 9 energy levels,
 /// stacked FX, and full Xbox controller + keyboard/mouse performance gestures.
-namespace hyperflux
+namespace bloodrave
 
 priv const SCENE_COUNT: u32 = 12u32
 priv const PALETTE_COUNT: u32 = 8u32

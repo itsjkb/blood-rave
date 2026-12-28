@@ -1,4 +1,4 @@
-// Native Apple Silicon 4K Metal Renderer + Crisp Interactive Frosted-Glass HUD for Hyperflux.
+// Native Apple Silicon 4K Metal Renderer + Crisp Interactive Frosted-Glass HUD for Blood Rave.
 // Features:
 //   - 4-Pass 4K Metal GPU pipeline (16,384 compute particles, 4 cross-morphing 3D SDF worlds,
 //     ping-pong temporal feedback, bloom, chromatic aberration, ACES tonemap)
@@ -343,7 +343,7 @@ static void update_display_edr(BOOL logChange) {
     g_vj.layer.wantsExtendedDynamicRangeContent = capable;
     if (logChange || changed) {
         NSString *name = (scr && scr.localizedName) ? scr.localizedName : @"Display";
-        fprintf(stderr, "hyperflux: Display '%s' EDR capable=%d potential=%.2f live=%.2f (using %.2f)\n",
+        fprintf(stderr, "bloodrave: Display '%s' EDR capable=%d potential=%.2f live=%.2f (using %.2f)\n",
                 name.UTF8String, capable ? 1 : 0, pot, cur, headroom);
     }
 }
@@ -353,7 +353,7 @@ static void record_frame_interval(double dtSec, uint32_t outW, uint32_t outH) {
     static BOOL perfLogEnabled = NO;
     if (!perfLogChecked) {
         perfLogChecked = 1;
-        const char *env = getenv("HYPERFLUX_PERF_LOG");
+        const char *env = getenv("BLOODRAVE_PERF_LOG");
         perfLogEnabled = (env && env[0] != '\0' && env[0] != '0');
     }
     float ms = (float)(dtSec * 1000.0);
@@ -396,17 +396,17 @@ static void record_frame_interval(double dtSec, uint32_t outW, uint32_t outH) {
     uint32_t rmW = g_vj.hdrTex[0] ? (uint32_t)g_vj.hdrTex[0].width : 0u;
     uint32_t rmH = g_vj.hdrTex[0] ? (uint32_t)g_vj.hdrTex[0].height : 0u;
     fprintf(stderr,
-            "hyperflux: perf mean=%.2f fps (%.2f ms) p50=%.2f p95=%.2f p99=%.2f ms rm=%ux%u out=%ux%u rec=%d edr=%.2f\n",
+            "bloodrave: perf mean=%.2f fps (%.2f ms) p50=%.2f p95=%.2f p99=%.2f ms rm=%ux%u out=%ux%u rec=%d edr=%.2f\n",
             meanFps, meanMs, p50, p95, p99, rmW, rmH, outW, outH, vj_rec_is_active(), g_vj.edrHeadroom);
 }
 
 // --- Opt-in full-window drawable presentedTime pacing collector ---
-// Enabled with HYPERFLUX_PACING_SEC=<seconds> (e.g. 300 for the 5-minute benchmark).
+// Enabled with BLOODRAVE_PACING_SEC=<seconds> (e.g. 300 for the 5-minute benchmark).
 // Optional:
-//   HYPERFLUX_PACING_REQUIRE_4K_FS=1  Wait for fullscreen 3840x2160 before starting capture/sampling.
-//   HYPERFLUX_PACING_START_REC=1      Start clean SDR recording once the pacing gate opens.
-//   HYPERFLUX_PACING_LABEL=<name>     Label printed in PACING_* log lines.
-//   HYPERFLUX_PACING_AUTOQUIT=1       Exit cleanly once target_s elapses.
+//   BLOODRAVE_PACING_REQUIRE_4K_FS=1  Wait for fullscreen 3840x2160 before starting capture/sampling.
+//   BLOODRAVE_PACING_START_REC=1      Start clean SDR recording once the pacing gate opens.
+//   BLOODRAVE_PACING_LABEL=<name>     Label printed in PACING_* log lines.
+//   BLOODRAVE_PACING_AUTOQUIT=1       Exit cleanly once target_s elapses.
 // Uses os_unfair_lock and intentionally retains its sample buffer until process exit so
 // late CoreAnimation addPresentedHandler callbacks after vj_close_window() cannot UAF.
 typedef struct VjPacingState {
@@ -469,7 +469,7 @@ static void vj_pacing_init_if_needed(void) {
         return;
     }
     g_pacing.initialized = YES;
-    const char *secEnv = getenv("HYPERFLUX_PACING_SEC");
+    const char *secEnv = getenv("BLOODRAVE_PACING_SEC");
     double target = (secEnv && secEnv[0] != '\0') ? atof(secEnv) : 0.0;
     if (isfinite(target) && target > 0.0) {
         if (target > 3600.0) target = 3600.0;
@@ -481,23 +481,23 @@ static void vj_pacing_init_if_needed(void) {
             g_pacing.capacity = (uint32_t)cap;
             g_pacing.targetSec = target;
             g_pacing.enabled = YES;
-            const char *lblEnv = getenv("HYPERFLUX_PACING_LABEL");
+            const char *lblEnv = getenv("BLOODRAVE_PACING_LABEL");
             snprintf(g_pacing.label, sizeof(g_pacing.label), "%s",
                      (lblEnv && lblEnv[0] != '\0') ? lblEnv : "run");
-            const char *quitEnv = getenv("HYPERFLUX_PACING_AUTOQUIT");
+            const char *quitEnv = getenv("BLOODRAVE_PACING_AUTOQUIT");
             g_pacing.autoQuit = (quitEnv && quitEnv[0] != '\0' && quitEnv[0] != '0');
-            const char *recEnv = getenv("HYPERFLUX_PACING_START_REC");
+            const char *recEnv = getenv("BLOODRAVE_PACING_START_REC");
             g_pacing.recRequested = (recEnv && recEnv[0] != '\0' && recEnv[0] != '0');
-            const char *gateEnv = getenv("HYPERFLUX_PACING_REQUIRE_4K_FS");
+            const char *gateEnv = getenv("BLOODRAVE_PACING_REQUIRE_4K_FS");
             g_pacing.require4kFs = (gateEnv && gateEnv[0] != '\0' && gateEnv[0] != '0');
             g_pacing.gateOpened = !g_pacing.require4kFs;
             fprintf(stderr,
-                    "hyperflux: PACING_CONFIG label=%s target_s=%.1f capacity=%u require_4k_fs=%d start_rec=%d autoquit=%d\n",
+                    "bloodrave: PACING_CONFIG label=%s target_s=%.1f capacity=%u require_4k_fs=%d start_rec=%d autoquit=%d\n",
                     g_pacing.label, g_pacing.targetSec, g_pacing.capacity,
                     g_pacing.require4kFs ? 1 : 0, g_pacing.recRequested ? 1 : 0,
                     g_pacing.autoQuit ? 1 : 0);
         } else {
-            fprintf(stderr, "hyperflux: PACING_ERROR failed to allocate %llu doubles\n", (unsigned long long)cap);
+            fprintf(stderr, "bloodrave: PACING_ERROR failed to allocate %llu doubles\n", (unsigned long long)cap);
         }
     }
     os_unfair_lock_unlock(&g_pacing.lock);
@@ -552,7 +552,7 @@ static void vj_pacing_emit_verdict_locked(void) {
     if (ok) snprintf(reasons, sizeof(reasons), "none");
 
     fprintf(stderr,
-            "hyperflux: PACING_VERDICT label=%s target_met=%d rec_writer_failed=%d "
+            "bloodrave: PACING_VERDICT label=%s target_met=%d rec_writer_failed=%d "
             "rec_submitted=%llu rec_written=%llu rec_dropped=%llu rec_alloc_failures=%llu "
             "rec_discarded_after_stop=%llu rec_audio_bufs=%llu rec_finalizing=%d fail_reasons=%s\n",
             g_pacing.label, ok ? 1 : 0, recWriterFailed,
@@ -631,7 +631,7 @@ static void vj_pacing_emit_report_locked(const char *reason) {
     snprintf(g_pacing.pacingFailReasons, sizeof(g_pacing.pacingFailReasons), "%s", reasons);
 
     fprintf(stderr,
-            "hyperflux: PACING_REPORT reason=%s label=%s target_s=%.1f actual_s=%.3f samples=%u "
+            "bloodrave: PACING_REPORT reason=%s label=%s target_s=%.1f actual_s=%.3f samples=%u "
             "callbacks=%llu invalid=%llu overflow=%llu mean_fps=%.2f mean_ms=%.3f p50_ms=%.3f "
             "p95_ms=%.3f p99_ms=%.3f max_ms=%.3f first_rm=%ux%u rm=%ux%u first_out=%ux%u out=%ux%u "
             "mixed_size=%d left_fullscreen=%d rec=%s rec_requested=%d rec_start_failed=%d "
@@ -769,7 +769,7 @@ static BOOL vj_pacing_is_enabled(void) {
 static void vj_pacing_mark_rec_start_failed(int32_t rc) {
     os_unfair_lock_lock(&g_pacing.lock);
     g_pacing.recStartFailed = YES;
-    fprintf(stderr, "hyperflux: PACING_ERROR label=%s requested recording failed to start (rc=%d)\n",
+    fprintf(stderr, "bloodrave: PACING_ERROR label=%s requested recording failed to start (rc=%d)\n",
             g_pacing.label, rc);
     os_unfair_lock_unlock(&g_pacing.lock);
 }
@@ -789,12 +789,12 @@ static BOOL vj_pacing_check_gate_and_maybe_start_rec(uint32_t outW, uint32_t out
         g_pacing.gateOpened = YES;
         ready = YES;
         shouldStartRec = g_pacing.recRequested;
-        fprintf(stderr, "hyperflux: PACING_START label=%s target_s=%.1f out=%ux%u fullscreen=1 start_rec=%d\n",
+        fprintf(stderr, "bloodrave: PACING_START label=%s target_s=%.1f out=%ux%u fullscreen=1 start_rec=%d\n",
                 g_pacing.label, g_pacing.targetSec, outW, outH, shouldStartRec ? 1 : 0);
     } else if (!g_pacing.waitLogged) {
         g_pacing.waitLogged = YES;
         fprintf(stderr,
-                "hyperflux: PACING_WAIT label=%s waiting for fullscreen 3840x2160 (current=%ux%u fullscreen=%d)\n",
+                "bloodrave: PACING_WAIT label=%s waiting for fullscreen 3840x2160 (current=%ux%u fullscreen=%d)\n",
                 g_pacing.label, outW, outH, isFullscreen ? 1 : 0);
     }
     os_unfair_lock_unlock(&g_pacing.lock);
@@ -1188,10 +1188,10 @@ static void update_hud_text(const VjFrame *u) {
 static void ensure_hdr_textures(uint32_t outW, uint32_t outH) {
     if (outW < 64) outW = 64;
     if (outH < 64) outH = 64;
-    // Cap internal 3D raymarch resolution (default 1536px wide, tunable via HYPERFLUX_RM_MAX_W)
+    // Cap internal 3D raymarch resolution (default 1536px wide, tunable via BLOODRAVE_RM_MAX_W)
     // so fullscreen 4K60 stays smooth while compositing crisp at full drawable resolution.
     uint32_t maxRmW = 1536u;
-    const char *rmEnv = getenv("HYPERFLUX_RM_MAX_W");
+    const char *rmEnv = getenv("BLOODRAVE_RM_MAX_W");
     if (rmEnv && rmEnv[0] != '\0') {
         int parsed = atoi(rmEnv);
         if (parsed >= 320 && parsed <= 3840) {
@@ -1251,7 +1251,7 @@ int32_t vj_open_window(uint32_t w, uint32_t h, uint32_t fullscreen) {
 
         g_vj.device = MTLCreateSystemDefaultDevice();
         if (!g_vj.device) {
-            fprintf(stderr, "hyperflux: Metal device unavailable\n");
+            fprintf(stderr, "bloodrave: Metal device unavailable\n");
             return -1;
         }
         g_vj.queue = [g_vj.device newCommandQueue];
@@ -1263,7 +1263,7 @@ int32_t vj_open_window(uint32_t w, uint32_t h, uint32_t fullscreen) {
         MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
         id<MTLLibrary> lib = [g_vj.device newLibraryWithSource:metalSrc options:opts error:&err];
         if (!lib) {
-            fprintf(stderr, "hyperflux: Metal shader compile error: %s\n",
+            fprintf(stderr, "bloodrave: Metal shader compile error: %s\n",
                     err ? err.localizedDescription.UTF8String : "unknown");
             return -2;
         }
@@ -1299,14 +1299,14 @@ int32_t vj_open_window(uint32_t w, uint32_t h, uint32_t fullscreen) {
         cpDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
         g_vj.compositePipe = [g_vj.device newRenderPipelineStateWithDescriptor:cpDesc error:&err];
         if (!g_vj.compositePipe) {
-            fprintf(stderr, "hyperflux: composite_fs pipeline error: %s\n",
+            fprintf(stderr, "bloodrave: composite_fs pipeline error: %s\n",
                     err ? err.localizedDescription.UTF8String : "unknown");
             return -6;
         }
 
         id<MTLFunction> fnRecord = [lib newFunctionWithName:@"record_fs"];
         if (!fnRecord) {
-            fprintf(stderr, "hyperflux: record_fs missing from Metal library\n");
+            fprintf(stderr, "bloodrave: record_fs missing from Metal library\n");
             return -7;
         }
         MTLRenderPipelineDescriptor *rcDesc = [[MTLRenderPipelineDescriptor alloc] init];
@@ -1315,7 +1315,7 @@ int32_t vj_open_window(uint32_t w, uint32_t h, uint32_t fullscreen) {
         rcDesc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
         g_vj.recordPipe = [g_vj.device newRenderPipelineStateWithDescriptor:rcDesc error:&err];
         if (!g_vj.recordPipe) {
-            fprintf(stderr, "hyperflux: record_fs pipeline error: %s\n",
+            fprintf(stderr, "bloodrave: record_fs pipeline error: %s\n",
                     err ? err.localizedDescription.UTF8String : "unknown");
             return -7;
         }
@@ -1352,7 +1352,7 @@ int32_t vj_open_window(uint32_t w, uint32_t h, uint32_t fullscreen) {
                                                   styleMask:style
                                                     backing:NSBackingStoreBuffered
                                                       defer:NO];
-        g_vj.window.title = @"HYPERFLUX · Blood 4K Metal VJ";
+        g_vj.window.title = @"Blood Rave";
         g_vj.window.backgroundColor = [NSColor blackColor];
         g_vj.window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
         g_vj.window.acceptsMouseMovedEvents = YES;
@@ -1412,7 +1412,7 @@ int32_t vj_open_window(uint32_t w, uint32_t h, uint32_t fullscreen) {
         g_vj.cursorHidden = NO;
         g_vj.sleepActivity = [[NSProcessInfo processInfo]
             beginActivityWithOptions:(NSActivityIdleDisplaySleepDisabled | NSActivityUserInitiated)
-                              reason:@"Hyperflux active VJ performance"];
+                              reason:@"Blood Rave active VJ performance"];
         g_vj.lastHudUpdate = 0.0;
         g_vj.smoothFps = 60.0f;
         g_vj.ready = YES;
@@ -1552,7 +1552,7 @@ int32_t vj_render_frame(const VjFrame *frame) {
         static BOOL diagOn = NO;
         if (!diagChecked) {
             diagChecked = 1;
-            const char *env = getenv("HYPERFLUX_DIAG");
+            const char *env = getenv("BLOODRAVE_DIAG");
             diagOn = (env && env[0] != '\0' && env[0] != '0');
         }
         if (diagOn && (frameNow - g_vj.lastDiagTime) >= 1.0) {
@@ -1561,7 +1561,7 @@ int32_t vj_render_frame(const VjFrame *frame) {
             uint32_t rmW = g_vj.hdrTex[0] ? (uint32_t)g_vj.hdrTex[0].width : 0u;
             uint32_t rmH = g_vj.hdrTex[0] ? (uint32_t)g_vj.hdrTex[0].height : 0u;
             fprintf(stderr,
-                    "hyperflux: diag_render blackout=%.3f energy=%.3f in_lvl=%.3f src=%u mode=%u "
+                    "bloodrave: diag_render blackout=%.3f energy=%.3f in_lvl=%.3f src=%u mode=%u "
                     "edr=%.2f nil_drawables=%llu gpu_err=%llu rm=%ux%u out=%ux%u rec=%d hud=%u fs=%d sleep_lock=%d\n",
                     u.blackout, u.energy, u.input_level, u.audio_source, u.audio_mode,
                     headroom, (unsigned long long)g_vj.drawableNilCount,
@@ -1673,7 +1673,7 @@ int32_t vj_render_frame(const VjFrame *frame) {
             if (completed.status == MTLCommandBufferStatusError) {
                 uint64_t errs = atomic_fetch_add_explicit(&g_vj.gpuErrorCount, 1u, memory_order_relaxed) + 1u;
                 if (errs <= 5u || (errs % 60u) == 0u) {
-                    fprintf(stderr, "hyperflux: Metal command buffer error #%llu: %s\n",
+                    fprintf(stderr, "bloodrave: Metal command buffer error #%llu: %s\n",
                             (unsigned long long)errs,
                             completed.error ? completed.error.localizedDescription.UTF8String : "unknown");
                 }

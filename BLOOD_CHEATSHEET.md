@@ -40,9 +40,9 @@ Quick reference for future sessions in this repository so you don't have to re-r
 In `package.blood`:
 ```blood
 Package {
-    name: "hyperflux"
-    version: "1.0.0"
-    entry: "hyperflux.main"
+    name: "bloodrave"
+    version: "2.0.0"
+    entry: "bloodrave.main"
     ffi: .Some { value: Ffi {
         symbols: ["vj_*"]
         macos: Link {
@@ -114,21 +114,21 @@ pub fn main() -> u8 {
 
 ## 5. Project Map
 
-- **`hyperflux/` (Blood Rave VJ instrument)** — Blood audio/autopilot engine + native Metal renderer + CoreAudio system audio tap + GameController:
-  - `hyperflux/audio.blood` — Live system audio / mic + 128 BPM synth fallback + 3-band percussion detector (`@budget(max_heap_allocs: 0)`).
-  - `hyperflux/autopilot.blood` — Auto-VJ, 12 worlds, 8 palettes, 4 moods, 9 energy stops, and **all pad gesture mapping** (`apply_gamepad_input`).
-  - `hyperflux/main.blood` — `VjNative` FFI loop + unit tests.
-  - `hyperflux/native/vj_abi.h` — Shared `VjInput` / `VjFrame` layout. Keep C, Blood and Metal in step.
-  - `hyperflux/native/vj_audio.m` — CoreAudio process tap + `AudioQueue` fallback + `vDSP` FFT.
-  - `hyperflux/native/vj_recorder.m` — `AVAssetWriter` H.264/AAC `.mp4` recorder.
-  - `hyperflux/native/vj_gamepad.m` — Raw pad state only (axes, triggers, button bits).
-  - `hyperflux/native/vj_metal.m` — Metal host, `H`-toggled operator panel, keyboard/mouse input.
-  - `hyperflux/native/vj_shaders.metal` — Compute particles, 12 raymarched worlds, mood treatments, feedback, composite and record passes.
+- **`bloodrave/` (Blood Rave VJ instrument)** — Blood audio/autopilot engine + native Metal renderer + CoreAudio system audio tap + GameController:
+  - `bloodrave/audio.blood` — Live system audio / mic + 128 BPM synth fallback + 3-band percussion detector (`@budget(max_heap_allocs: 0)`).
+  - `bloodrave/autopilot.blood` — Auto-VJ, 12 worlds, 8 palettes, 4 moods, 9 energy stops, and **all pad gesture mapping** (`apply_gamepad_input`).
+  - `bloodrave/main.blood` — `VjNative` FFI loop + unit tests.
+  - `bloodrave/native/vj_abi.h` — Shared `VjInput` / `VjFrame` layout. Keep C, Blood and Metal in step.
+  - `bloodrave/native/vj_audio.m` — CoreAudio process tap + `AudioQueue` fallback + `vDSP` FFT.
+  - `bloodrave/native/vj_recorder.m` — `AVAssetWriter` H.264/AAC `.mp4` recorder.
+  - `bloodrave/native/vj_gamepad.m` — Raw pad state only (axes, triggers, button bits).
+  - `bloodrave/native/vj_metal.m` — Metal host, `H`-toggled operator panel, keyboard/mouse input.
+  - `bloodrave/native/vj_shaders.metal` — Compute particles, 12 raymarched worlds, mood treatments, feedback, composite and record passes.
   - **Rebuild shaders + binary:**
     ```sh
-    cd hyperflux/native && xxd -i vj_shaders.metal > vj_shaders_inc.h && cd ..
-    blood check && blood test && blood lint && blood build -o ./hyperflux
-    ./hyperflux
+    cd bloodrave/native && xxd -i vj_shaders.metal > vj_shaders_inc.h && cd ..
+    blood check && blood test && blood lint && blood build -o ./bloodrave
+    ./bloodrave
     ```
 
 ---

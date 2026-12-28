@@ -1,5 +1,5 @@
-/// HYPERFLUX — Full-screen 4K 3D Sound-Reactive Nightclub VJ Engine in Blood + Metal.
-namespace hyperflux
+/// Blood Rave — Full-screen 4K 3D Sound-Reactive Nightclub VJ Engine in Blood + Metal.
+namespace bloodrave
 
 pub extern service VjNative {
     fn audio_start() -> i32 = "vj_audio_start"
@@ -12,7 +12,7 @@ pub extern service VjNative {
 }
 
 priv fn run_vj_loop() -> u8 needs { VjNative, std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("HYPERFLUX · Blood 4K Metal VJ Engine\n")?
+    std.sys.Stdio.write_out("Blood Rave · 4K Metal VJ Engine\n")?
 
     let audio_rc = VjNative.audio_start()
     if audio_rc == 1i32 {
@@ -26,7 +26,7 @@ priv fn run_vj_loop() -> u8 needs { VjNative, std.sys.Stdio } fails { std.sys.Io
     let win_rc = VjNative.open_window(1440u32, 810u32, 0u32)
     if win_rc != 0i32 {
         VjNative.audio_stop()
-        std.sys.Stdio.eprintln("hyperflux: failed to open Metal window")
+        std.sys.Stdio.eprintln("bloodrave: failed to open Metal window")
         return 1u8
     }
 

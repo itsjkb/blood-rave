@@ -5,9 +5,9 @@
 .blood/
 
 # Compiled binaries
-hyperflux/hyperflux
+bloodrave/bloodrave
 
 # Recorded video clips
-hyperflux/recordings/
+bloodrave/recordings/
 *.mp4
 *.mov
