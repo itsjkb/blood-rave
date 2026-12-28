@@ -1,6 +1,6 @@
 # blood-rave
 
-**Blood Rave** (the `hyperflux` binary) is a sound-reactive macOS VJ instrument written in [Blood](https://blood-lang.org) (`v0.0.22`) with a native Metal renderer. Play it with an Xbox pad, keyboard and mouse, or leave Auto-VJ to run the set. There are no objectives or scores.
+**Blood Rave** (the `bloodrave` binary) is a sound-reactive macOS VJ instrument written in [Blood](https://blood-lang.org) (`v0.0.22`) with a native Metal renderer. Play it with an Xbox pad, keyboard and mouse, or leave Auto-VJ to run the set. There are no objectives or scores.
 
 ## What it does
 
@@ -16,14 +16,14 @@
 Requirements: macOS 15+ on Apple Silicon, Xcode Command Line Tools (`clang` 16+) and Blood `v0.0.22`.
 
 ```sh
-cd hyperflux
+cd bloodrave
 # Only after editing native/vj_shaders.metal:
 # (cd native && xxd -i vj_shaders.metal > vj_shaders_inc.h)
-blood check && blood test && blood lint && blood build -o ./hyperflux
-./hyperflux
+blood check && blood test && blood lint && blood build -o ./bloodrave
+./bloodrave
 ```
 
-Run it from the `hyperflux/` directory, because clips are saved to `recordings/` under the current directory.
+Run it from the `bloodrave/` directory, because clips are saved to `recordings/` under the current directory.
 
 1. **Allow audio access.** If macOS asks, allow the terminal app you launched from to record system audio (or use the microphone).
 2. **Play some music** on the Mac.
@@ -165,16 +165,16 @@ At launch the app uses the first source that starts: **system audio tap**, then 
 
 You cannot start a new clip during `SAVING…`: pressing `R` does nothing on screen, so wait for the result and press it again. Quitting stops any recording and waits (up to about 12 s) for the file to finish. The terminal's `Clip saved` line also reports written and dropped frames.
 
-Clips are saved as `recordings/hyperflux_YYYYMMDD_HHMMSS.mp4`. They are SDR, even on an HDR display, and never include the panel. Do not resize the window or switch fullscreen while recording.
+Clips are saved as `recordings/bloodrave_YYYYMMDD_HHMMSS.mp4`. They are SDR, even on an HDR display, and never include the panel. Do not resize the window or switch fullscreen while recording.
 
 ## Performance settings
 
 | Variable | Effect |
 |---|---|
-| `HYPERFLUX_RM_MAX_W=<320..3840>` | Maximum internal render width (default 1536). Lower it if frames drop. |
-| `HYPERFLUX_PERF_LOG=1` | Print rolling frame-time summaries to the terminal. Diagnostic only. |
+| `BLOODRAVE_RM_MAX_W=<320..3840>` | Maximum internal render width (default 1536). Lower it if frames drop. |
+| `BLOODRAVE_PERF_LOG=1` | Print rolling frame-time summaries to the terminal. Diagnostic only. |
 
-For the five-minute 4K60 benchmark commands, see [`hyperflux/native/VALIDATION.md`](hyperflux/native/VALIDATION.md).
+For the five-minute 4K60 benchmark commands, see [`bloodrave/native/VALIDATION.md`](bloodrave/native/VALIDATION.md).
 
 ## Troubleshooting
 
@@ -187,13 +187,13 @@ For the five-minute 4K60 benchmark commands, see [`hyperflux/native/VALIDATION.m
 | Share or Guide does nothing | Use `L3`+`B` or `A`. |
 | `X`+D-pad changes FX instead of mood | Hold `X` before pressing the D-pad. |
 | Panel shows `SDR` on an HDR TV | Enable HDR for the display in macOS and on the TV. The terminal prints the detected headroom. |
-| Low frame rate | Lower `HYPERFLUX_RM_MAX_W`, clear FX, and compare with recording stopped. |
+| Low frame rate | Lower `BLOODRAVE_RM_MAX_W`, clear FX, and compare with recording stopped. |
 | `R` seems ignored after stopping | The last clip is still saving. Wait for `SAVED` or `SAVE FAILED`, then press `R` again. |
-| No clip appears or `SAVE FAILED` | Launch from `hyperflux/` and check free disk space and the terminal for recording errors. |
+| No clip appears or `SAVE FAILED` | Launch from `bloodrave/` and check free disk space and the terminal for recording errors. |
 
 ## Verification status
 
-Build, tests and offscreen GPU renders were checked on an Apple M4. The physical Xbox pad, 98-inch HDR TV, a recorded clip's audio sync and M5 4K60 pacing are **not yet verified**. See the [validation log](hyperflux/native/VALIDATION.md).
+Build, tests and offscreen GPU renders were checked on an Apple M4. The physical Xbox pad, 98-inch HDR TV, a recorded clip's audio sync and M5 4K60 pacing are **not yet verified**. See the [validation log](bloodrave/native/VALIDATION.md).
 
 ## License
 
@@ -201,7 +201,7 @@ Build, tests and offscreen GPU renders were checked on an Apple M4. The physical
 
 ## Releases
 
-Blood Rave uses [Semantic Versioning](https://semver.org/) from 1.0.0 onward. The version in [package.blood](hyperflux/package.blood) is the application version. The Blood toolchain has its own version.
+Blood Rave uses [Semantic Versioning](https://semver.org/) from 1.0.0 onward. The version in [package.blood](bloodrave/package.blood) is the application version. The Blood toolchain has its own version.
 
 | Change | Bump | Example from 1.0.0 |
 | --- | --- | --- |

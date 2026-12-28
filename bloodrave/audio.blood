@@ -1,7 +1,7 @@
 /// Sound reactivity engine: blends live macOS CoreAudio System Audio Tap (or Mic fallback)
 /// with a 128 BPM Club Groove Auto-Beat fallback, computing spectral-flux kicks, snares,
 /// envelopes, buildups, and phrase timing with strictly zero heap allocations.
-namespace hyperflux
+namespace bloodrave
 
 priv const TAU: f32 = 6.2831855
 

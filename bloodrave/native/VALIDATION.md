@@ -1,4 +1,4 @@
-# Hyperflux / Blood Rave Validation Log
+# Blood Rave Validation Log
 
 > **Evidence boundary:** All automated checks and GPU matrix runs in this log were executed on an **Apple M4** (macOS 26.6.2, build `25G83`) with a **Built-in Liquid Retina Display (2880×1864)**. Physical **M5 Mac mini**, **98-inch TCL 4K60 HDR TV**, and **physical Xbox Wireless Controller** checks are **pending / blocked** on hardware and are listed separately below.
 
@@ -8,17 +8,17 @@
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Blood typecheck | `cd hyperflux && blood check` | `ok: check` |
-| Blood unit tests | `cd hyperflux && blood test --engine native` | `ok listed=0 picked=21 executed=21 passed=21 failed=0 skipped=0 refused=0` |
-| Blood lint | `cd hyperflux && blood lint` | 1 advisory: `large_copy_struct` on `hyperflux.VjInput` (`@derive(Copy)`, 108 B vs 64 B limit); 0 errors |
-| Blood build | `cd hyperflux && blood build` | `ok: built hyperflux.main -> hyperflux`. The executable contains the full current Metal source. |
+| Blood typecheck | `cd bloodrave && blood check` | `ok: check` |
+| Blood unit tests | `cd bloodrave && blood test --engine native` | `ok listed=0 picked=21 executed=21 passed=21 failed=0 skipped=0 refused=0` |
+| Blood lint | `cd bloodrave && blood lint` | 1 advisory: `large_copy_struct` on `bloodrave.VjInput` (`@derive(Copy)`, 108 B vs 64 B limit); 0 errors |
+| Blood build | `cd bloodrave && blood build` | `ok: built bloodrave.main -> bloodrave`. The executable contains the full current Metal source. |
 | Native ObjC/C compile | `clang -std=c23 -fobjc-arc -O2 -Wall -Wextra -Inative -fsyntax-only native/vj_gamepad.m native/vj_metal.m native/vj_audio.m native/vj_recorder.m` | Exit 0, 0 warnings, 0 errors |
-| Embedded Metal source | `wc -c vj_shaders.metal && shasum -a 256 vj_shaders.metal` in `hyperflux/native` | The source embedded in `vj_shaders_inc.h` is **45,655 bytes** with SHA-256 `5a0d4f5814d66334888f47dbea9c169c1010d241133b3818e00482ba4bbd0aea`. |
-| Generated header | `xxd -i vj_shaders.metal \| cmp - vj_shaders_inc.h` in `hyperflux/native` | Exact byte equality of the generated header text. The header SHA-256 is `ddc456e9e092352083e22058a08beb29772e64960c8eb2e99e2a537d7ab33bd8`. |
+| Embedded Metal source | `wc -c vj_shaders.metal && shasum -a 256 vj_shaders.metal` in `bloodrave/native` | The source embedded in `vj_shaders_inc.h` is **45,655 bytes** with SHA-256 `5a0d4f5814d66334888f47dbea9c169c1010d241133b3818e00482ba4bbd0aea`. |
+| Generated header | `xxd -i vj_shaders.metal \| cmp - vj_shaders_inc.h` in `bloodrave/native` | Exact byte equality of the generated header text. The header SHA-256 is `ddc456e9e092352083e22058a08beb29772e64960c8eb2e99e2a537d7ab33bd8`. |
 
 ### Verified C/Blood/Metal ABI Layout
 
-Compiled against `hyperflux/native/vj_abi.h` (with `_Static_assert` guards):
+Compiled against `bloodrave/native/vj_abi.h` (with `_Static_assert` guards):
 
 - `sizeof(VjAudioFrame) = 48`
 - `sizeof(VjInput) = 108`:
@@ -54,7 +54,7 @@ Compiled against `hyperflux/native/vj_abi.h` (with `_Static_assert` guards):
 **Reproduce the regression test** on a Mac with Metal from the repository root. The test compiles the embedded source using the default Metal compiler options. No audio device, window or controller is needed.
 
 ```sh
-cd hyperflux/native
+cd bloodrave/native
 xxd -i vj_shaders.metal | cmp - vj_shaders_inc.h
 shasum -a 256 vj_shaders.metal
 clang -Wall -Wextra -fobjc-arc -O2 -framework Foundation -framework Metal \
@@ -141,38 +141,38 @@ These checks require physical target hardware not present in this automated sess
 
 | Area | Requirement | Status | Reproducible Procedure |
 | --- | --- | --- | --- |
-| Physical Xbox pad | All sticks/triggers/buttons, 15% radial dead zone, L3/R3, Menu/View, OS-reserved Share/Guide check, unplug/reconnect **with X or L3 already held and sticks/triggers deflected** | **Pending hardware** | Launch `./hyperflux`, press `H`, test every binding in `BLOOD_CHEATSHEET.md`, verify solo X/L3 release does not fire on reconnect and analog axes start neutral; check parked cursor vs stick takeover vs L3 recenter in windowed and fullscreen. |
+| Physical Xbox pad | All sticks/triggers/buttons, 15% radial dead zone, L3/R3, Menu/View, OS-reserved Share/Guide check, unplug/reconnect **with X or L3 already held and sticks/triggers deflected** | **Pending hardware** | Launch `./bloodrave`, press `H`, test every binding in `BLOOD_CHEATSHEET.md`, verify solo X/L3 release does not fire on reconnect and analog axes start neutral; check parked cursor vs stick takeover vs L3 recenter in windowed and fullscreen. |
 | 98-inch TCL 4K60 HDR TV | Fullscreen display switching, black ramp, highlight roll-off, real EDR headroom `> 1.0`, SDR fallback on non-EDR screen | **Pending hardware** | Move window between built-in/SDR monitor and TCL 4K60 HDR TV; toggle `[F]`, inspect stderr `Display '...' EDR capable=... live=...` log and HUD `SDR`/`EDR` tag; sweep LT dimmer and RT bloom highlights visually. |
-| 60 s H.264/AAC recording | Clean HUD-free clip, `H` toggled during capture, A/V sync within `100 ms` | **Pending hardware / manual** | Play music with live System Audio Tap, press `R`, toggle `H` and moods over 60 s, press `R` to stop. Check stderr `Clip saved -> ... (video=... dropped=... audio_bufs=...)` and measure A/V offset (e.g. clap/kick transient alignment) against `recordings/hyperflux_*.mp4`. |
+| 60 s H.264/AAC recording | Clean HUD-free clip, `H` toggled during capture, A/V sync within `100 ms` | **Pending hardware / manual** | Play music with live System Audio Tap, press `R`, toggle `H` and moods over 60 s, press `R` to stop. Check stderr `Clip saved -> ... (video=... dropped=... audio_bufs=...)` and measure A/V offset (e.g. clap/kick transient alignment) against `recordings/bloodrave_*.mp4`. |
 | M5 4K60 pacing (5 min) | Target mean `≥59 fps` and `p95 ≤20 ms` at `3840×2160` including morphs and stacked FX; report internal vs output resolution and recording cost separately | **Pending hardware** (harness verified synthetically) | Run the two separate commands below on M5 Mac mini attached to the 98-inch TCL 4K60 HDR TV in fullscreen (`F`) while morphing and stacking FX. Both use actual `MTLDrawable.presentedTime` via `addPresentedHandler:` over the full 300 s window. |
 
 ### Runnable Five-Minute `presentedTime` Pacing Commands
 
-Run both commands from the `hyperflux/` directory on the M5 Mac mini attached to the 98-inch TCL 4K60 HDR TV. Move the window to the TCL TV and press `F` to enter fullscreen `3840×2160` — **both capture and sampling wait until the 4K fullscreen gate opens**:
+Run both commands from the `bloodrave/` directory on the M5 Mac mini attached to the 98-inch TCL 4K60 HDR TV. Move the window to the TCL TV and press `F` to enter fullscreen `3840×2160` — **both capture and sampling wait until the 4K fullscreen gate opens**:
 
 ```bash
-cd /path/to/blood-game/hyperflux
+cd /path/to/blood-game/bloodrave
 
 # Run 1 — Capture OFF (waits for fullscreen 3840x2160, then measures a full 300 s window)
-HYPERFLUX_PACING_SEC=300 HYPERFLUX_PACING_REQUIRE_4K_FS=1 HYPERFLUX_PACING_LABEL=rec-off HYPERFLUX_PACING_AUTOQUIT=1 ./hyperflux
+BLOODRAVE_PACING_SEC=300 BLOODRAVE_PACING_REQUIRE_4K_FS=1 BLOODRAVE_PACING_LABEL=rec-off BLOODRAVE_PACING_AUTOQUIT=1 ./bloodrave
 
 # Run 2 — Capture ON (waits for fullscreen 3840x2160, starts clean SDR recording at 3840x2160, then measures a full 300 s window)
-HYPERFLUX_PACING_SEC=300 HYPERFLUX_PACING_REQUIRE_4K_FS=1 HYPERFLUX_PACING_LABEL=rec-on HYPERFLUX_PACING_START_REC=1 HYPERFLUX_PACING_AUTOQUIT=1 ./hyperflux
+BLOODRAVE_PACING_SEC=300 BLOODRAVE_PACING_REQUIRE_4K_FS=1 BLOODRAVE_PACING_LABEL=rec-on BLOODRAVE_PACING_START_REC=1 BLOODRAVE_PACING_AUTOQUIT=1 ./bloodrave
 ```
 
-Waiting, error & qualification behavior (`hyperflux/native/vj_metal.m`):
-- **Opt-in & synchronized:** Disabled by default (`HYPERFLUX_PACING_SEC` unset/0). When enabled, allocates a full-window buffer (`ceil(target_s * 150) + 1024`, capped at `540,000` doubles) guarded by `os_unfair_lock`, and intentionally retains it until process exit so late `addPresentedHandler:` callbacks after `vj_close_window()` cannot use-after-free.
+Waiting, error & qualification behavior (`bloodrave/native/vj_metal.m`):
+- **Opt-in & synchronized:** Disabled by default (`BLOODRAVE_PACING_SEC` unset/0). When enabled, allocates a full-window buffer (`ceil(target_s * 150) + 1024`, capped at `540,000` doubles) guarded by `os_unfair_lock`, and intentionally retains it until process exit so late `addPresentedHandler:` callbacks after `vj_close_window()` cannot use-after-free.
 - **Fullscreen gate logs:**
   - `PACING_CONFIG` — printed at startup with target seconds, capacity, `require_4k_fs`, `start_rec`, and `autoquit`.
   - `PACING_WAIT` — printed once while waiting for fullscreen `3840×2160`; neither recording nor `presentedTime` sampling begins before the gate opens.
-  - `PACING_START` — printed once when the gate opens (recording starts here if `HYPERFLUX_PACING_START_REC=1`).
+  - `PACING_START` — printed once when the gate opens (recording starts here if `BLOODRAVE_PACING_START_REC=1`).
   - `PACING_ERROR` — printed if requested recording fails to start (`rec_start_failed=1`, disqualifies `target_met`).
 - **Full-window statistics & deferred verdict (N2 / N4):**
   - Emits one `PACING_REPORT` line to `stderr` at window end using `qsort` over the entire window (never rolling percentiles) with `pacing_ok` / `pacing_fail_reasons` and `verdict=immediate` (capture off) or `verdict=deferred_until_finalized` (capture on).
   - Emits **exactly one** `PACING_VERDICT` line per run — immediately for `rec=off`, or **only after capture stops, in-flight frames settle, and writer finalizes** (`rec_finalizing=0`) for `rec=on` — reporting `target_met`, `rec_writer_failed`, `rec_submitted`, `rec_written`, `rec_dropped`, `rec_alloc_failures`, `rec_discarded_after_stop`, `rec_audio_bufs`, `rec_finalizing`, and `fail_reasons`.
   - Pacing metrics are always reported separately even when capture fails.
   - `pacing_ok=1` requires **all** of: gate opened, `samples > 0`, **full** `actual_s >= target_s` (300.0 s), `mean_fps >= 59.0`, `p95_ms <= 20.0`, `mixed_size=0`, `left_fullscreen=0` (T9-a), `rec != mixed` (matching `rec_requested`), `rec_start_failed=0`, and `overflow=0`.
-  - **Conservative capture-on benchmark criterion (T9-b / N4 / T19 / lead #57):** When `HYPERFLUX_PACING_START_REC=1`, an unqualified `target_met=1` additionally requires `rec_writer_failed=0`, `rec_written > 0`, `rec_submitted == rec_written`, `rec_dropped=0`, `rec_alloc_failures=0`, `rec_discarded_after_stop=0`, and `rec_finalizing=0`.
+  - **Conservative capture-on benchmark criterion (T9-b / N4 / T19 / lead #57):** When `BLOODRAVE_PACING_START_REC=1`, an unqualified `target_met=1` additionally requires `rec_writer_failed=0`, `rec_written > 0`, `rec_submitted == rec_written`, `rec_dropped=0`, `rec_alloc_failures=0`, `rec_discarded_after_stop=0`, and `rec_finalizing=0`.
   - **Exact first frame (T9-c):** Gate check and capture startup execute before the recording pass; `addPresentedHandler:` snapshots whether `recordPipe` actually ran on that frame (`didRecordThisFrame`).
 - **Synthetic & stress tests (passed on host, NOT physical 5-minute pacing):**
   - 5/5 app-order `3840×2160` capture-on benchmark probes (`/tmp/audit-t18/bench/b.m` with synthetic `presentedTime`): `target_met=1`, `rec_submitted=122`, `rec_written=122`, `rec_dropped=0`, `rec_alloc_failures=0`, `rec_discarded_after_stop=0`, `rec_finalizing=0`, `fail_reasons=none`.
@@ -189,11 +189,11 @@ Waiting, error & qualification behavior (`hyperflux/native/vj_metal.m`):
 
 ### Diagnostic Flags
 
-- Run `cd hyperflux && HYPERFLUX_DIAG=1 ./hyperflux 2> /tmp/hyperflux-diag.log` to log audio and render state about once a second. During a dropout, compare `diag_audio` callback count, age, `stale`, `rms`, `restarts` and `nan` with `diag_render` values for `blackout`, `energy`, `in_lvl`, source, EDR headroom, internal and output dimensions, `nil_drawables` and `gpu_err`. A shader can produce invalid pixels without a command-buffer error. Use the feedback probe above to check pixel values.
-- `HYPERFLUX_PACING_SEC=<1..3600>` — enables full-window `MTLDrawable.presentedTime` measurement (`300` for 5 minutes).
-- `HYPERFLUX_PACING_REQUIRE_4K_FS=1` — holds capture and sampling until fullscreen `3840×2160` is active.
-- `HYPERFLUX_PACING_LABEL=<name>` — sets `label=` in `PACING_*` log lines.
-- `HYPERFLUX_PACING_START_REC=1` — starts clean SDR H.264/AAC recording when the pacing gate opens.
-- `HYPERFLUX_PACING_AUTOQUIT=1` — exits cleanly once the `presentedTime` window completes.
-- `HYPERFLUX_PERF_LOG=1` — prints 5-second rolling diagnostic loop summaries (diagnostic only; not a substitute for full-window `presentedTime` measurement).
-- `HYPERFLUX_RM_MAX_W=<320..3840>` — overrides internal 3D raymarch max width (default `1536`).
+- Run `cd bloodrave && BLOODRAVE_DIAG=1 ./bloodrave 2> /tmp/bloodrave-diag.log` to log audio and render state about once a second. During a dropout, compare `diag_audio` callback count, age, `stale`, `rms`, `restarts` and `nan` with `diag_render` values for `blackout`, `energy`, `in_lvl`, source, EDR headroom, internal and output dimensions, `nil_drawables` and `gpu_err`. A shader can produce invalid pixels without a command-buffer error. Use the feedback probe above to check pixel values.
+- `BLOODRAVE_PACING_SEC=<1..3600>` — enables full-window `MTLDrawable.presentedTime` measurement (`300` for 5 minutes).
+- `BLOODRAVE_PACING_REQUIRE_4K_FS=1` — holds capture and sampling until fullscreen `3840×2160` is active.
+- `BLOODRAVE_PACING_LABEL=<name>` — sets `label=` in `PACING_*` log lines.
+- `BLOODRAVE_PACING_START_REC=1` — starts clean SDR H.264/AAC recording when the pacing gate opens.
+- `BLOODRAVE_PACING_AUTOQUIT=1` — exits cleanly once the `presentedTime` window completes.
+- `BLOODRAVE_PERF_LOG=1` — prints 5-second rolling diagnostic loop summaries (diagnostic only; not a substitute for full-window `presentedTime` measurement).
+- `BLOODRAVE_RM_MAX_W=<320..3840>` — overrides internal 3D raymarch max width (default `1536`).

@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.0] — 2026-12-28
+
+### Breaking changes
+
+- The project directory, executable and Blood namespace are now `bloodrave`. Update launch scripts to run `cd bloodrave && ./bloodrave` from the repository root.
+- Diagnostic and pacing environment variables now use the `BLOODRAVE_` prefix. New clips use `bloodrave_YYYYMMDD_HHMMSS.mp4`. Existing files keep their names.
+
 ## [1.0.0] — 2026-12-28
 
 ### Controller changes
@@ -19,4 +26,5 @@
 - Kept quiet music visible and improved recovery from stalled audio and controller reconnections.
 - Smoothed camera recentering and rapid world changes. Kept pending audio and video frames through recording shutdown.
 
+[2.0.0]: https://github.com/itsjkb/blood-rave/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/itsjkb/blood-rave/tree/v1.0.0
