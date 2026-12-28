@@ -26,6 +26,15 @@ pub const BTN_VIEW: u32 = 1u32 << 13u32
 pub const BTN_SHARE: u32 = 1u32 << 14u32
 pub const BTN_GUIDE: u32 = 1u32 << 15u32
 
+// VjInput.flags pairs, in Space / stage order. See native/vj_abi.h.
+pub const DROP_DOWN_SHIFT: u32 = 13u32
+pub const DROP_HELD_SHIFT: u32 = 15u32
+pub const DROP_UP_SHIFT: u32 = 17u32
+pub const DROP_CANCEL: u32 = 1u32 << 19u32
+priv const DROP_PAD: u32 = 4u32
+priv const DROP_TAP_SEC: f32 = 0.180
+priv const DROP_SETTLE_SEC: f32 = 1.20
+
 // Energy ladder stops (9 levels, default index 4 = 1.00x)
 priv const ENERGY_MIN: f32 = 0.40
 priv const ENERGY_MAX: f32 = 2.20
@@ -236,6 +245,17 @@ pub struct PerpetualVj {
     pub particle_accent: f32 = 0.0
     pub invert_pulse: f32 = 0.0
 
+    // The gesture clock is independent of camera, world, FX and audio analysis.
+    pub drop_sources: u32 = 0u32
+    pub drop_hold_sec: f32 = 0.0
+    pub drop_beats: f32 = 0.0
+    pub drop_charge: f32 = 0.0
+    pub drop_request: f32 = 0.0
+    pub drop_auto_prev: bool = false
+    pub drop_strength: f32 = 0.0
+    pub drop_age: f32 = 0.0
+    pub drop_echo_due: f32 = 0.0
+    pub drop_echo_age: f32 = -1.0
     pub drop_flash: f32 = 0.0
     pub feedback: f32 = 0.58
     pub chromatic: f32 = 0.12
@@ -546,12 +566,95 @@ priv fn begin_palette_morph(mut vj: PerpetualVj, target: u32, speed: f32) {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn fire_drop(mut vj: PerpetualVj) {
-    vj.drop_flash = 1.0
-    vj.particle_force = clamp_f32(vj.particle_force + 1.8, 0.2, 3.4)
-    if vj.auto_vj {
-        let next_pal = (vj.palette_a + 1u32 + (next_rand(mut vj) % (PALETTE_COUNT - 1u32))) % PALETTE_COUNT
-        begin_palette_morph(mut vj, next_pal, 1.4)
+priv fn cancel_charge(mut vj: PerpetualVj) {
+    vj.drop_sources = 0u32
+    vj.drop_hold_sec = 0.0
+    vj.drop_beats = 0.0
+    vj.drop_charge = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn apply_drop_input(mut vj: PerpetualVj, inp: VjInput) {
+    // One gesture across overlapping controls, from first down to last up.
+    // A disconnect emits synthetic releases. Never interpret those as a hit.
+    if (inp.flags & DROP_CANCEL) != 0u32 || (inp.connected == 0u32 && (vj.drop_sources & DROP_PAD) != 0u32) {
+        cancel_charge(mut vj)
+        vj.drop_request = 0.0
+        return
+    }
+    let down = (inp.flags >> DROP_DOWN_SHIFT) & 3u32
+    let held = (inp.flags >> DROP_HELD_SHIFT) & 3u32
+    let up = (inp.flags >> DROP_UP_SHIFT) & 3u32
+    let pad_ready = inp.connected != 0u32 && vj.pad_connected_prev
+    if pad_ready && (vj.pad_stale_held_mask & BTN_A) == 0u32 {
+        if (inp.pressed & BTN_A) != 0u32 { down |= DROP_PAD }
+        if (inp.held & BTN_A) != 0u32 { held |= DROP_PAD }
+        if (inp.released & BTN_A) != 0u32 { up |= DROP_PAD }
+    }
+    if inp.drop_trigger != 0u32 || (pad_ready && (inp.pressed & BTN_GUIDE) != 0u32) {
+        vj.drop_request = 1.0
+    }
+
+    let continuing = vj.drop_sources & held & (~up)
+    if continuing == 0u32 {
+        if (vj.drop_sources & up) != 0u32 {
+            // Strict boundary. A short tap always gets the entire base impact.
+            vj.drop_request = if vj.drop_hold_sec < DROP_TAP_SEC { 1.0 } else { 1.0 + 0.60 * vj.drop_charge }
+        } else if (down & up) != 0u32 {
+            // A complete tap between two polls can have no remaining held bit.
+            vj.drop_request = 1.0
+        }
+        // A missing held bit with no release cancels instead of firing.
+        cancel_charge(mut vj)
+    }
+    vj.drop_sources = continuing | (down & held)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn step_drop(mut vj: PerpetualVj, m: AudioMetrics, dt: f32) {
+    let beat_sec = beat_duration_sec(m.bpm_x10, m.audio_source)
+    if vj.drop_sources != 0u32 {
+        vj.drop_hold_sec = clamp_f32(vj.drop_hold_sec + dt, 0.0, 5.0)
+        vj.drop_beats = clamp_f32(vj.drop_beats + dt / beat_sec, 0.0, 4.0)
+        // Compression is visible on press. Count the tap window in the four beats.
+        let build = if vj.drop_hold_sec < DROP_TAP_SEC { 0.0 } else { vj.drop_beats * 0.25 }
+        vj.drop_charge = 0.10 + 0.90 * smoothstep01(build)
+    }
+
+    // Synth can assert drop_trigger for several consecutive frames. Consume
+    // even masked edges, so releasing a charge cannot replay an automatic hit.
+    let auto_edge = m.drop_trigger && !vj.drop_auto_prev
+    vj.drop_auto_prev = m.drop_trigger
+    let automatic = auto_edge && vj.drop_sources == 0u32 && vj.drop_request == 0.0 && vj.drop_flash <= 1.0
+    if vj.drop_request > 0.0 || automatic {
+        vj.drop_strength = if automatic { 1.0 } else { vj.drop_request }
+        vj.drop_request = 0.0
+        vj.drop_age = 0.0
+        vj.drop_echo_age = -1.0
+        vj.drop_echo_due = beat_sec
+        vj.drop_flash = vj.drop_strength
+        vj.particle_force = clamp_f32(vj.particle_force + 1.6 * vj.drop_strength, 0.2, 3.4)
+        if automatic && vj.auto_vj && !vj.palette_morphing {
+            let offset = 1u32 + (next_rand(mut vj) % (PALETTE_COUNT - 1u32))
+            begin_palette_morph(mut vj, (vj.palette_a + offset) % PALETTE_COUNT, 0.85)
+        }
+    } else if vj.drop_strength > 0.0 {
+        vj.drop_age += dt
+        if vj.drop_echo_age >= 0.0 {
+            vj.drop_echo_age += dt
+        } else if m.beat_trigger || vj.drop_age >= vj.drop_echo_due {
+            vj.drop_echo_age = 0.0
+        }
+        // One short echo on the next beat, with a time fallback if beats stop.
+        let decay = clamp_f32(1.0 - vj.drop_age / DROP_SETTLE_SEC, 0.0, 1.0)
+        let primary = decay * decay * decay * decay
+        let echo = if vj.drop_echo_age < 0.0 { 0.0 } else { clamp_f32(1.0 - vj.drop_echo_age / 0.46, 0.0, 1.0) }
+        let tail = 1.0 - smoothstep01((vj.drop_age - 0.85) / 0.35)
+        vj.drop_flash = vj.drop_strength * (primary + (1.0 - primary) * 0.34 * echo * echo) * tail
+        if vj.drop_age >= DROP_SETTLE_SEC {
+            vj.drop_strength = 0.0
+            vj.drop_flash = 0.0
+        }
     }
 }
 
@@ -779,9 +882,6 @@ priv fn apply_gamepad_input(mut vj: PerpetualVj, inp: VjInput) -> bool {
     }
 
     // 4. Single-press actions
-    if (pressed & BTN_A) != 0u32 || (pressed & BTN_GUIDE) != 0u32 {
-        fire_drop(mut vj)
-    }
     if !b_consumed && (pressed & BTN_B) != 0u32 {
         let base = current_palette_target(vj)
         begin_palette_morph(mut vj, (base + 1u32) % PALETTE_COUNT, 2.5)
@@ -873,9 +973,7 @@ pub fn PerpetualVj.apply_input(mut vj: PerpetualVj, inp: VjInput, mut audio: Aud
     if inp.audio_mode_next != 0u32 {
         audio.cycle_mode()
     }
-    if inp.drop_trigger != 0u32 {
-        fire_drop(mut vj)
-    }
+    apply_drop_input(mut vj, inp)
     if inp.toggle_hud != 0u32 {
         vj.hud_visible = !vj.hud_visible
     }
@@ -1037,16 +1135,8 @@ pub fn PerpetualVj.step(
         }
     }
 
-    if m.drop_trigger {
-        vj.drop_flash = 1.0
-        vj.particle_force = clamp_f32(vj.particle_force + 1.4 * mood_beat_resp, 0.2, 3.4)
-        if vj.auto_vj && !vj.palette_morphing {
-            let offset = 1u32 + (next_rand(mut vj) % (PALETTE_COUNT - 1u32))
-            begin_palette_morph(mut vj, (vj.palette_a + offset) % PALETTE_COUNT, 0.85)
-        }
-    } else {
-        vj.drop_flash = clamp_f32(vj.drop_flash - dt * 2.4, 0.0, 1.0)
-    }
+    // Use the actual input interval for rhythm, independently of the 50 ms simulation cap.
+    step_drop(mut vj, m, clamp_f32(dt_raw, 0.0, 0.1))
 
     if vj.scene_morphing {
         let scene_rate: f32 = if vj.has_scene_pending { 0.70 } else { 0.28 }
@@ -1251,6 +1341,7 @@ pub fn PerpetualVj.step(
             | ((vj.color_spread & 0xFu32) << 16u32)
             | ((vj.fx_edge & 0x3u32) << 20u32)
             | ((vj.fx_strobe & 0x3u32) << 22u32)
+            | ((vj.drop_charge * 255.0 + 0.5).to_u32() << 24u32)
 
         zoom: vj.zoom
         bloom_gain: vj.bloom_gain

@@ -116,7 +116,38 @@ typedef struct VjParticle {
 - (void)mouseDown:(NSEvent *)event {
     [self updatePointerFromEvent:event markMoved:NO];
     [self.window makeFirstResponder:self];
-    _pendingInput.drop_trigger = 1;
+    _pendingInput.flags |= VJ_STAGE_DOWN | VJ_STAGE_HELD;
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    (void)event;
+    if (_pendingInput.flags & VJ_STAGE_HELD)
+        _pendingInput.flags = (_pendingInput.flags & ~VJ_STAGE_HELD) | VJ_STAGE_UP;
+}
+
+- (void)keyUp:(NSEvent *)event {
+    if (event.keyCode == 49 || [event.charactersIgnoringModifiers isEqualToString:@" "]) {
+        if (_pendingInput.flags & VJ_SPACE_HELD)
+            _pendingInput.flags = (_pendingInput.flags & ~VJ_SPACE_HELD) | VJ_SPACE_UP;
+    } else {
+        [super keyUp:event];
+    }
+}
+
+- (void)cancelDrop {
+    _pendingInput.flags &= ~(VJ_SPACE_DOWN | VJ_SPACE_HELD | VJ_SPACE_UP |
+                             VJ_STAGE_DOWN | VJ_STAGE_HELD | VJ_STAGE_UP);
+    _pendingInput.flags |= VJ_DROP_CANCEL;
+    _pendingInput.drop_trigger = 0;
+}
+
+- (VjInput)takePendingInput {
+    VjInput cur = _pendingInput;
+    _pendingInput = (VjInput){
+        .scene_key = -1,
+        .flags = cur.flags & (VJ_SPACE_HELD | VJ_STAGE_HELD)
+    };
+    return cur;
 }
 
 - (void)scrollWheel:(NSEvent *)event {
@@ -192,7 +223,7 @@ typedef struct VjParticle {
     } else if (ch == 'm') {
         _pendingInput.audio_mode_next = 1;
     } else if (ch == ' ') {
-        _pendingInput.drop_trigger = 1;
+        _pendingInput.flags |= VJ_SPACE_DOWN | VJ_SPACE_HELD;
     } else if (ch == 'h') {
         _pendingInput.toggle_hud = 1;
     } else if (ch == 'b') {
@@ -238,6 +269,12 @@ typedef struct VjParticle {
 @end
 
 @implementation VjWindowDelegate
+- (void)windowDidResignKey:(NSNotification *)notification {
+    // Preserve cancellation even if focus returns before the next render poll.
+    NSWindow *window = notification.object;
+    [(VjMetalView *)window.contentView cancelDrop];
+}
+
 - (void)windowWillClose:(NSNotification *)notification {
     (void)notification;
     self.closed = YES;
@@ -1440,15 +1477,20 @@ int32_t vj_poll_events(VjInput *out) {
                                         untilDate:[NSDate distantPast]
                                            inMode:NSDefaultRunLoopMode
                                           dequeue:YES]) != nil) {
-            [NSApp sendEvent:ev];
+            // AppKit can otherwise route a modified key-up to a menu or another responder.
+            if (ev.type == NSEventTypeKeyUp && ev.keyCode == 49 &&
+                (g_vj.view.pendingInput.flags & VJ_SPACE_HELD)) {
+                [g_vj.view keyUp:ev];
+            } else {
+                [NSApp sendEvent:ev];
+            }
         }
         [NSApp updateWindows];
 
-        VjInput cur = g_vj.view.pendingInput;
-        VjInput cleared;
-        memset(&cleared, 0, sizeof(cleared));
-        cleared.scene_key = -1;
-        g_vj.view.pendingInput = cleared;
+        if (!NSApp.isActive || !g_vj.window.isKeyWindow) {
+            [g_vj.view cancelDrop];
+        }
+        VjInput cur = [g_vj.view takePendingInput];
 
         vj_pacing_service_main_thread();
         if (g_vj.delegate.closed || vj_pacing_should_autoquit()) {

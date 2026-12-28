@@ -24,6 +24,15 @@
 #define VJ_BTN_SHARE       (1u << 14)
 #define VJ_BTN_GUIDE       (1u << 15)
 
+// VjInput.flags. Edges survive until the next poll, even on a down/up pair.
+#define VJ_SPACE_DOWN      (1u << 13)
+#define VJ_STAGE_DOWN      (1u << 14)
+#define VJ_SPACE_HELD      (1u << 15)
+#define VJ_STAGE_HELD      (1u << 16)
+#define VJ_SPACE_UP        (1u << 17)
+#define VJ_STAGE_UP        (1u << 18)
+#define VJ_DROP_CANCEL     (1u << 19)
+
 // VjInput.mood_request values (Shift+1..4)
 #define VJ_MOOD_NONE       0u
 #define VJ_MOOD_JUNGLE     1u
@@ -47,7 +56,7 @@ typedef struct VjInput {
     int32_t scene_key;
     uint32_t palette_next;
     uint32_t audio_mode_next;
-    uint32_t drop_trigger;
+    uint32_t drop_trigger; // one-shot operator button
     uint32_t toggle_hud;
     uint32_t toggle_blackout;
     uint32_t width;
@@ -58,7 +67,7 @@ typedef struct VjInput {
     float pointer_y;
     float scroll_dy;
     // bit 0=ptr, 1=rec, 2=kaleido, 3=warp, 4=color, 5=prev_sc, 6=next_sc, 7=unused,
-    // bit 8=mirror, 9=tile, 10=edge, 11=strobe, 12=clear_fx
+    // bit 8=mirror, 9=tile, 10=edge, 11=strobe, 12=clear_fx, 13..19=drop gesture above
     uint32_t flags;
     // Raw clamped gamepad axes (no native dead zone; Blood owns 15% radial dead zone and trigger floor).
     // Sticks [-1, 1], +X right, +Y up; triggers [0, 1].
@@ -100,7 +109,7 @@ typedef struct VjFrame {
 
     float kick;
     float snare;
-    float drop_flash;
+    float drop_flash; // impact envelope, tap 1.0, fully charged 1.6
     float buildup;
 
     float cam_z;
@@ -137,6 +146,7 @@ typedef struct VjFrame {
     //   bits 16..19: color_spread (0=1-Tone, 1=2-Tone, 2=3-Tone, 3=Rainbow)
     //   bits 20..21: fx_edge (0=Off, 1=Sobel Neon Edge)
     //   bits 22..23: fx_strobe (0=Off, 1=Beat Strobe, 2=Invert Punch)
+    //   bits 24..31: drop compression/charge, 0..255 (idle..full)
     uint32_t fx_flags;
     // Performance modulation fields driven by Blood
     float zoom;            // 0.65..1.8 around 1.0
