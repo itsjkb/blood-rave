@@ -154,8 +154,9 @@ pub fn AudioAnalyzer.step(mut a: AudioAnalyzer, live: VjAudioFrame, dt_raw: f32)
         a.snare_cooldown = clamp_f32(a.snare_cooldown - dt, 0.0, 1.0)
     }
 
-    // Detect real signal from System Audio Tap or Mic (low threshold so quiet intros still catch!)
-    let live_energy = (live.bands[0] + live.bands[1] + live.bands[2] + live.bands[3] + live.bands[4]) * 0.20
+    // Detect real signal from System Audio Tap or Mic across all 8 bands (low threshold so quiet intros stay LIVE).
+    let live_energy = (live.bands[0] + live.bands[1] + live.bands[2] + live.bands[3]
+        + live.bands[4] + live.bands[5] + live.bands[6] + live.bands[7]) * 0.125
     let has_live_signal = live.live_active != 0u32 && (live.rms > 0.0008 || live_energy > 0.015)
     if has_live_signal {
         a.silence_sec = 0.0
@@ -163,7 +164,7 @@ pub fn AudioAnalyzer.step(mut a: AudioAnalyzer, live: VjAudioFrame, dt_raw: f32)
         a.silence_sec = clamp_f32(a.silence_sec + dt, 0.0, 10.0)
     }
 
-    // Hold live mode through 6.5s of sparse breakdowns so quiet parts drop to true black
+    // Hold live mode through 6.5s of genuine silence before Auto falls back to Club Synth.
     let target_live: f32 = match a.mode {
         .LiveOnly => 1.0
         .ClubSynth => 0.0
@@ -178,7 +179,8 @@ pub fn AudioAnalyzer.step(mut a: AudioAnalyzer, live: VjAudioFrame, dt_raw: f32)
     let attack = clamp_f32(dt * 26.0, 0.0, 1.0)
     let release = clamp_f32(dt * 7.5, 0.0, 1.0)
     for i in 0..8u64 {
-        let raw = lerp_f32(synth_bands[i], live.bands[i], a.live_blend)
+        let admitted_band = if has_live_signal { live.bands[i] } else { 0.0 }
+        let raw = lerp_f32(synth_bands[i], admitted_band, a.live_blend)
         let rate = if raw > a.bands[i] { attack } else { release }
         a.bands[i] = lerp_f32(a.bands[i], raw, rate)
     }
@@ -195,9 +197,17 @@ pub fn AudioAnalyzer.step(mut a: AudioAnalyzer, live: VjAudioFrame, dt_raw: f32)
     a.high_env = lerp_f32(a.high_env, raw_high, if raw_high > a.high_env { dt * 55.0 } else { dt * 14.0 })
     a.energy_env = lerp_f32(a.energy_env, raw_energy, if raw_energy > a.energy_env { dt * 20.0 } else { dt * 7.0 })
 
-    // Smooth input meter level for the HUD
-    let meter_raw = if a.live_blend > 0.5 {
+    // Smooth input meter level for the HUD and Metal low-end gate.
+    // For admitted live input, include min(1, 16 * rms) so RMS-only quiet signals (e.g. 0.00081 -> 0.01296)
+    // remain visible while non-admitted sub-threshold spectra/noise decay naturally to zero.
+    let base_live_meter = if has_live_signal {
         clamp_f32(live_energy * 1.35 + live.peak * 0.65, 0.0, 1.0)
+    } else {
+        0.0
+    }
+    let rms_live_meter = if has_live_signal { clamp_f32(live.rms * 16.0, 0.0, 1.0) } else { 0.0 }
+    let meter_raw = if a.live_blend > 0.5 {
+        if rms_live_meter > base_live_meter { rms_live_meter } else { base_live_meter }
     } else {
         clamp_f32(raw_energy * 1.15, 0.0, 1.0)
     }

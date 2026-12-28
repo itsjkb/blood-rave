@@ -75,6 +75,20 @@ priv fn simulate_perpetual_vj(frames: u64) -> (u32, u32, f32) {
     (last_scene, morph_count, last_z)
 }
 
+priv fn approx(a: f32, b: f32, eps: f32) -> bool {
+    let d = a - b
+    d >= -eps && d <= eps
+}
+
+priv fn step_n(mut vj: PerpetualVj, m: AudioMetrics, n: u64) -> VjFrame {
+    let bands: [f32; 8] = [0.0; 8]
+    let f = VjFrame {}
+    for _i in 0..n {
+        f = vj.step(m, bands, 0.016667, 3840u32, 2160u32, 60.0)
+    }
+    f
+}
+
 test "perpetual auto-VJ runs 1800 frames with zero heap allocations and morphs scenes automatically" {
     let (_scene, morphs, cam_z) = simulate_perpetual_vj(1800u64)
     assert morphs >= 1u32
@@ -99,4 +113,756 @@ test "system audio tap signal overrides synth fallback and reports SYS AUDIO LIV
     }
     assert saw_sys_live
     assert saw_kick
+}
+
+test "launch defaults hide operator UI and initialize Jungle mood and neutral energy" {
+    let vj = PerpetualVj.new()
+    let m = AudioMetrics {}
+    let f = vj.step(m, [0.0; 8], 0.016667, 3840u32, 2160u32, 60.0)
+    assert f.hud_visible == 0u32
+    assert f.auto_vj == 1u32
+    assert approx(f.intensity, 1.0, 0.001)
+    assert approx(f.zoom, 1.0, 0.001)
+    assert approx(f.bloom_gain, 1.0, 0.001)
+    assert approx(f.particle_accent, 0.0, 0.001)
+    assert approx(f.invert_pulse, 0.0, 0.001)
+    assert approx(f.mood_weights[0], 1.0, 0.001)
+    assert approx(f.mood_weights[1], 0.0, 0.001)
+    assert approx(f.mood_weights[2], 0.0, 0.001)
+    assert approx(f.mood_weights[3], 0.0, 0.001)
+    assert vj.fx_strobe == 0u32
+}
+
+test "energy ladder traverses all 9 stops, clamps ends, ignores hold repeat, and resets on LB+RB" {
+    let vj = PerpetualVj.new()
+    let a = AudioAnalyzer.new()
+    let m = AudioMetrics { bpm_x10: 0u32, audio_source: 3u32 }
+
+    // Connect pad
+    vj.apply_input(VjInput { connected: 1u32 }, mut a)
+
+    // Four taps down from 1.00 -> 0.85 -> 0.70 -> 0.55 -> 0.40
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_LB, pressed: BTN_LB }, mut a)
+    assert approx(vj.intensity_target, 0.85, 0.001)
+    // Holding LB must NOT repeat
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_LB, pressed: 0u32 }, mut a)
+    assert approx(vj.intensity_target, 0.85, 0.001)
+    vj.apply_input(VjInput { connected: 1u32, released: BTN_LB }, mut a)
+
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_LB, pressed: BTN_LB }, mut a)
+    assert approx(vj.intensity_target, 0.70, 0.001)
+    vj.apply_input(VjInput { connected: 1u32, released: BTN_LB }, mut a)
+
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_LB, pressed: BTN_LB }, mut a)
+    assert approx(vj.intensity_target, 0.55, 0.001)
+    vj.apply_input(VjInput { connected: 1u32, released: BTN_LB }, mut a)
+
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_LB, pressed: BTN_LB }, mut a)
+    assert approx(vj.intensity_target, 0.40, 0.001)
+    vj.apply_input(VjInput { connected: 1u32, released: BTN_LB }, mut a)
+
+    // Clamp at bottom
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_LB, pressed: BTN_LB }, mut a)
+    assert approx(vj.intensity_target, 0.40, 0.001)
+    vj.apply_input(VjInput { connected: 1u32, released: BTN_LB }, mut a)
+
+    // Bare LB+RB together resets to 1.00
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_LB | BTN_RB, pressed: BTN_LB | BTN_RB }, mut a)
+    assert approx(vj.intensity_target, 1.00, 0.001)
+    vj.apply_input(VjInput { connected: 1u32, released: BTN_LB | BTN_RB }, mut a)
+
+    // Four taps up from 1.00 -> 1.20 -> 1.45 -> 1.80 -> 2.20
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_RB, pressed: BTN_RB }, mut a)
+    assert approx(vj.intensity_target, 1.20, 0.001)
+    vj.apply_input(VjInput { connected: 1u32, released: BTN_RB }, mut a)
+
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_RB, pressed: BTN_RB }, mut a)
+    assert approx(vj.intensity_target, 1.45, 0.001)
+    vj.apply_input(VjInput { connected: 1u32, released: BTN_RB }, mut a)
+
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_RB, pressed: BTN_RB }, mut a)
+    assert approx(vj.intensity_target, 1.80, 0.001)
+    vj.apply_input(VjInput { connected: 1u32, released: BTN_RB }, mut a)
+
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_RB, pressed: BTN_RB }, mut a)
+    assert approx(vj.intensity_target, 2.20, 0.001)
+    vj.apply_input(VjInput { connected: 1u32, released: BTN_RB }, mut a)
+
+    // Clamp at top
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_RB, pressed: BTN_RB }, mut a)
+    assert approx(vj.intensity_target, 2.20, 0.001)
+
+    // Smooths to target within 250 ms without tempo (16 frames at 60 Hz)
+    let f = step_n(mut vj, m, 18u64)
+    assert approx(f.intensity, 2.20, 0.01)
+
+    // Mouse scroll continuous, next LB/RB selects adjacent stop from target
+    vj.apply_input(VjInput { connected: 1u32, scroll_dy: -75.0 }, mut a) // 2.20 - 1.125 = 1.075
+    assert approx(vj.intensity_target, 1.075, 0.01)
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_RB, pressed: BTN_RB }, mut a)
+    assert approx(vj.intensity_target, 1.20, 0.001)
+    vj.apply_input(VjInput { connected: 1u32, released: BTN_RB }, mut a)
+    vj.apply_input(VjInput { connected: 1u32, scroll_dy: -10.0 }, mut a) // 1.20 - 0.15 = 1.05
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_LB, pressed: BTN_LB }, mut a)
+    assert approx(vj.intensity_target, 1.00, 0.001)
+}
+
+test "mood transitions ease over 2s without tempo, retarget mid-blend, and preserve state" {
+    let vj = PerpetualVj.new()
+    let a = AudioAnalyzer.new()
+    let m = AudioMetrics { bpm_x10: 0u32, audio_source: 3u32 }
+
+    // Set manual FX, palette, energy, and Auto
+    vj.fx_kaleido = 2u32
+    vj.palette_a = 3u32
+    vj.intensity_target = 1.45
+    vj.intensity = 1.45
+    vj.scene_a = 7u32
+    let f0 = vj.step(m, [0.0; 8], 0.016667, 3840u32, 2160u32, 60.0)
+    assert approx(f0.mood_weights[0], 1.0, 0.001)
+
+    // Keyboard mood request -> Velvet Lounge (2)
+    vj.apply_input(VjInput { mood_request: 2u32 }, mut a)
+    let f_mid = step_n(mut vj, m, 60u64) // ~1.0 s (halfway through 2.0 s)
+    assert f_mid.mood_weights[0] > 0.1 && f_mid.mood_weights[0] < 0.9
+    assert f_mid.mood_weights[1] > 0.1 && f_mid.mood_weights[1] < 0.9
+    let sum_mid = f_mid.mood_weights[0] + f_mid.mood_weights[1] + f_mid.mood_weights[2] + f_mid.mood_weights[3]
+    assert approx(sum_mid, 1.0, 0.002)
+
+    // Mid-blend retarget to Berghain Industrial (4)
+    let w1_before = f_mid.mood_weights[1]
+    vj.apply_input(VjInput { mood_request: 4u32 }, mut a)
+    let f_next = vj.step(m, [0.0; 8], 0.016667, 3840u32, 2160u32, 60.0)
+    // No pop: starts from current blend
+    assert approx(f_next.mood_weights[1], w1_before, 0.02)
+
+    // Finish transition
+    let f_done = step_n(mut vj, m, 130u64)
+    assert approx(f_done.mood_weights[3], 1.0, 0.001)
+    assert approx(f_done.mood_weights[0], 0.0, 0.001)
+
+    // State preserved across mood changes
+    assert vj.fx_kaleido == 2u32
+    assert vj.palette_a == 3u32
+    assert approx(vj.intensity_target, 1.45, 0.001)
+    assert vj.scene_a == 7u32
+    assert vj.auto_vj
+}
+
+test "chords suppress base actions, L3+X beats X mood, opposite scene steps cancel" {
+    let vj = PerpetualVj.new()
+    let a = AudioAnalyzer.new()
+    vj.apply_input(VjInput { connected: 1u32 }, mut a)
+    let orig_spread = vj.color_spread
+    let orig_energy = vj.intensity_target
+    let orig_scene = vj.scene_a
+
+    // Hold X, then tap LB+RB together -> opposite steps cancel, no energy or spread change
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_X, pressed: BTN_X }, mut a)
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_X | BTN_LB | BTN_RB, pressed: BTN_LB | BTN_RB }, mut a)
+    vj.apply_input(VjInput { connected: 1u32, released: BTN_X | BTN_LB | BTN_RB }, mut a)
+    assert vj.color_spread == orig_spread
+    assert approx(vj.intensity_target, orig_energy, 0.001)
+    assert vj.scene_a == orig_scene
+
+    // Hold X, then tap D-pad right -> Vegas Club (mood 2), NOT kaleido, NOT spread
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_X, pressed: BTN_X }, mut a)
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_X | BTN_RIGHT, pressed: BTN_RIGHT }, mut a)
+    vj.apply_input(VjInput { connected: 1u32, released: BTN_X | BTN_RIGHT }, mut a)
+    assert vj.mood_target == 2u32
+    assert vj.fx_kaleido == 0u32
+    assert vj.color_spread == orig_spread
+
+    // Solo X tap cycles spread on release
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_X, pressed: BTN_X }, mut a)
+    assert vj.color_spread == orig_spread
+    vj.apply_input(VjInput { connected: 1u32, released: BTN_X }, mut a)
+    assert vj.color_spread == (orig_spread + 1u32) % 4u32
+
+    // L3+X fires particle pulse and suppresses both X mode selection and solo L3/X
+    let mood_before = vj.mood_target
+    let spread_before = vj.color_spread
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_L3, pressed: BTN_L3 }, mut a)
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_L3 | BTN_X, pressed: BTN_X }, mut a)
+    assert approx(vj.particle_accent, 1.0, 0.001)
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_L3 | BTN_X | BTN_DOWN, pressed: BTN_DOWN }, mut a)
+    vj.apply_input(VjInput { connected: 1u32, released: BTN_L3 | BTN_X | BTN_DOWN }, mut a)
+    assert vj.mood_target == mood_before
+    assert vj.color_spread == spread_before
+
+    // L3+B fires invert pulse
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_L3, pressed: BTN_L3 }, mut a)
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_L3 | BTN_B, pressed: BTN_B }, mut a)
+    assert approx(vj.invert_pulse, 1.0, 0.001)
+}
+
+test "analog dead zone, zoom, bloom, blackout priority, 300ms return, and neutral reconnect" {
+    let vj = PerpetualVj.new()
+    let a = AudioAnalyzer.new()
+    let m = AudioMetrics { bpm_x10: 1280u32, audio_source: 2u32 }
+
+    // Within 15% radial dead zone -> zero output
+    vj.apply_input(VjInput { connected: 1u32, lx: 0.10, ly: 0.10, rx: 0.05, ry: -0.05 }, mut a)
+    let f_dz = step_n(mut vj, m, 10u64)
+    assert approx(vj.pad_lx, 0.0, 0.001)
+    assert approx(vj.pad_ly, 0.0, 0.001)
+    assert approx(f_dz.zoom, 1.0, 0.001)
+
+    // Full RT + full RY zoom + full LT
+    vj.intensity_target = 1.45
+    vj.mood_target = 2u32
+    vj.apply_input(VjInput { connected: 1u32, ry: 1.0, rt: 1.0, lt: 0.8 }, mut a)
+    let f_act = step_n(mut vj, m, 20u64)
+    assert f_act.zoom > 1.75 && f_act.zoom <= 1.80
+    assert f_act.bloom_gain > 1.95 && f_act.bloom_gain <= 2.00
+    assert f_act.particle_force <= 3.40
+    assert f_act.blackout >= 0.78
+
+    // Disconnect returns analog axes to neutral within 300 ms (18 frames) and preserves energy/mood
+    vj.apply_input(VjInput { connected: 0u32, lx: 1.0, ry: 1.0, rt: 1.0, lt: 1.0 }, mut a)
+    let f_rel = step_n(mut vj, m, 18u64)
+    assert approx(f_rel.zoom, 1.0, 0.02)
+    assert approx(f_rel.bloom_gain, 1.0, 0.02)
+    assert f_rel.blackout < 0.02
+    assert approx(vj.intensity_target, 1.45, 0.001)
+    assert vj.mood_target == 2u32
+
+    // Manual blackout toggle wins even when LT is 0
+    vj.apply_input(VjInput { connected: 1u32, toggle_blackout: 1u32, lt: 0.0 }, mut a)
+    let f_bo = step_n(mut vj, m, 60u64)
+    assert f_bo.blackout > 0.95
+}
+
+test "pointer steering yields to left stick, ignores stale cursor after takeover/L3/disconnect, and returns in 300ms" {
+    let vj = PerpetualVj.new()
+    let a = AudioAnalyzer.new()
+    let m = AudioMetrics { bpm_x10: 1280u32, audio_source: 2u32 }
+
+    // Parked cursor (flags bit 0 clear) does not steer
+    vj.apply_input(VjInput { connected: 1u32, flags: 0u32, pointer_x: 0.9, pointer_y: -0.7 }, mut a)
+    let _ = step_n(mut vj, m, 18u64)
+    assert approx(vj.steer_x, 0.0, 0.001)
+    assert approx(vj.steer_y, 0.0, 0.001)
+
+    // Active mouse motion steers
+    vj.apply_input(VjInput { connected: 1u32, flags: 1u32, pointer_x: 0.6, pointer_y: 0.4 }, mut a)
+    let _ = step_n(mut vj, m, 18u64)
+    assert vj.steer_x > 0.55
+
+    // Active left stick wins and discards stale pointer input
+    vj.apply_input(VjInput { connected: 1u32, flags: 1u32, pointer_x: 0.6, pointer_y: 0.4, lx: -1.0, ly: 0.0 }, mut a)
+    let _ = step_n(mut vj, m, 18u64)
+    assert approx(vj.steer_x, 0.0, 0.02)
+    assert vj.pad_lx < -0.95
+
+    // Releasing stick with identical stale pointer coords must NOT resume mouse steering
+    vj.apply_input(VjInput { connected: 1u32, flags: 1u32, pointer_x: 0.6, pointer_y: 0.4, lx: 0.0, ly: 0.0 }, mut a)
+    let _ = step_n(mut vj, m, 18u64)
+    assert approx(vj.steer_x, 0.0, 0.02)
+    assert approx(vj.pad_lx, 0.0, 0.02)
+
+    // Fresh mouse motion resumes steering
+    vj.apply_input(VjInput { connected: 1u32, flags: 1u32, pointer_x: 0.72, pointer_y: 0.4 }, mut a)
+    let _ = step_n(mut vj, m, 18u64)
+    assert vj.steer_x > 0.68
+
+    // Stopping motion returns manual offset to neutral within 300 ms
+    vj.apply_input(VjInput { connected: 1u32, flags: 0u32, pointer_x: 0.72, pointer_y: 0.4 }, mut a)
+    let _ = step_n(mut vj, m, 18u64)
+    assert approx(vj.steer_x, 0.0, 0.02)
+}
+
+test "reconnect with stale X/L3 held and deflected sticks/triggers stays neutral and suppresses solo release" {
+    let vj = PerpetualVj.new()
+    let a = AudioAnalyzer.new()
+    let m = AudioMetrics { bpm_x10: 1280u32, audio_source: 2u32 }
+    let orig_spread = vj.color_spread
+
+    // Disconnect then reconnect while X & L3 are already held and sticks/triggers deflected
+    vj.apply_input(VjInput { connected: 0u32 }, mut a)
+    vj.apply_input(
+        VjInput {
+            connected: 1u32
+            held: BTN_X | BTN_L3
+            lx: 1.0
+            ry: 1.0
+            lt: 1.0
+            rt: 1.0
+        },
+        mut a,
+    )
+    let f_reconn = step_n(mut vj, m, 20u64)
+    assert approx(f_reconn.zoom, 1.0, 0.001)
+    assert approx(f_reconn.bloom_gain, 1.0, 0.001)
+    assert approx(f_reconn.blackout, 0.0, 0.001)
+    assert approx(vj.pad_lx, 0.0, 0.001)
+
+    // Releasing stale X and L3 holds must NOT fire solo spread or recenter side effects
+    vj.apply_input(
+        VjInput {
+            connected: 1u32
+            held: 0u32
+            released: BTN_X | BTN_L3
+            lx: 1.0
+            ry: 1.0
+            lt: 1.0
+            rt: 1.0
+        },
+        mut a,
+    )
+    assert vj.color_spread == orig_spread
+    assert approx(vj.pad_lx_target, 0.0, 0.001)
+    assert approx(vj.pad_ry_target, 0.0, 0.001)
+    assert approx(vj.pad_lt_target, 0.0, 0.001)
+    assert approx(vj.pad_rt_target, 0.0, 0.001)
+
+    // Once axes return to neutral, subsequent deflection works normally
+    vj.apply_input(VjInput { connected: 1u32, lx: 0.0, ly: 0.0, rx: 0.0, ry: 0.0, lt: 0.0, rt: 0.0 }, mut a)
+    vj.apply_input(VjInput { connected: 1u32, ry: 1.0, rt: 1.0 }, mut a)
+    let f_live = step_n(mut vj, m, 20u64)
+    assert f_live.zoom > 1.75
+    assert f_live.bloom_gain > 1.95
+}
+
+test "B1 rapid world and palette changes keep blends continuous and preserve step counts" {
+    let vj = PerpetualVj.new()
+    let a = AudioAnalyzer.new()
+    let m = AudioMetrics {}
+
+    // World: 0 -> 1, mid-morph (~0.4), tap next -> pending 2, blend stays continuous
+    vj.apply_input(VjInput { flags: 64u32 }, mut a)
+    let f = step_n(mut vj, m, 100u64)
+    assert f.scene_morph > 0.3 && f.scene_morph < 0.5
+    vj.apply_input(VjInput { flags: 64u32 }, mut a)
+    let g = step_n(mut vj, m, 1u64)
+    assert g.scene_morph > 0.3
+    assert vj.scene_pending == 2u32
+    assert vj.has_scene_pending
+    // Rapid extra tap advances pending target to 3
+    vj.apply_input(VjInput { flags: 64u32 }, mut a)
+    assert vj.scene_pending == 3u32
+    // Complete transition to 3
+    let done_w = step_n(mut vj, m, 320u64)
+    assert done_w.scene_a == 3u32
+    assert !vj.scene_morphing
+
+    // World reversal mid-morph: 3 -> 4, reverse back to 3 swaps endpoints without popping
+    vj.apply_input(VjInput { flags: 64u32 }, mut a)
+    let r0 = step_n(mut vj, m, 80u64)
+    let m_before = r0.scene_morph
+    vj.apply_input(VjInput { flags: 32u32 }, mut a)
+    let r1 = step_n(mut vj, m, 1u64)
+    assert r1.scene_a == 4u32 && r1.scene_b == 3u32
+    assert r1.scene_morph > 1.0 - m_before - 0.05
+
+    // Palette: 0 -> 1, mid-morph, tap next -> continuous blend and pending 2
+    vj.apply_input(VjInput { palette_next: 1u32 }, mut a)
+    let p0 = step_n(mut vj, m, 10u64)
+    assert p0.palette_morph > 0.2 && p0.palette_morph < 0.8
+    vj.apply_input(VjInput { palette_next: 1u32 }, mut a)
+    let p1 = step_n(mut vj, m, 1u64)
+    assert p1.palette_morph > 0.2
+    assert vj.palette_pending == 2u32
+    assert vj.has_palette_pending
+    let p_done = step_n(mut vj, m, 120u64)
+    assert p_done.palette_a == 2u32
+    assert !vj.palette_morphing
+}
+
+test "B2 manual world entry eases camera smoothly without snap" {
+    let vj = PerpetualVj.new()
+    let a = AudioAnalyzer.new()
+    let m = AudioMetrics {}
+    let f = step_n(mut vj, m, 180u64)
+    vj.apply_input(VjInput { flags: 64u32 }, mut a)
+    let g = step_n(mut vj, m, 1u64)
+    assert approx(f.cam_x, g.cam_x, 0.05)
+    assert approx(f.cam_y, g.cam_y, 0.05)
+}
+
+test "B3 left stick up matches mouse up (negative cam_y)" {
+    let vj = PerpetualVj.new()
+    let a = AudioAnalyzer.new()
+    let m = AudioMetrics {}
+    vj.auto_vj = false
+    vj.auto_blend = 0.0
+    vj.apply_input(VjInput { connected: 1u32 }, mut a)
+    vj.apply_input(VjInput { connected: 1u32, ly: 1.0 }, mut a)
+    let f = step_n(mut vj, m, 30u64)
+    assert f.cam_y < -0.9
+}
+
+test "B4 L3+X held then D-pad leaves FX and mood untouched" {
+    let vj = PerpetualVj.new()
+    let a = AudioAnalyzer.new()
+    vj.apply_input(VjInput { connected: 1u32 }, mut a)
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_L3, pressed: BTN_L3 }, mut a)
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_L3 | BTN_X, pressed: BTN_X }, mut a)
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_L3 | BTN_X | BTN_DOWN, pressed: BTN_DOWN }, mut a)
+    assert vj.fx_warp == 0u32
+    assert vj.fx_mirror == 0u32
+    assert vj.fx_kaleido == 0u32
+    assert vj.fx_tile == 0u32
+    assert vj.mood_target == 0u32
+}
+
+test "B5 slow mouse motion steers steadily without shaking and returns within 300ms" {
+    let vj = PerpetualVj.new()
+    let a = AudioAnalyzer.new()
+    let m = AudioMetrics {}
+    for _i in 0..30u64 {
+        vj.apply_input(VjInput { flags: 1u32, pointer_x: 0.9 }, mut a)
+        let _ = step_n(mut vj, m, 1u64)
+        vj.apply_input(VjInput {}, mut a)
+        let _ = step_n(mut vj, m, 2u64)
+    }
+    assert vj.steer_x > 0.6
+    // After stopping, returns to neutral within 300 ms (18 frames)
+    let _ = step_n(mut vj, m, 18u64)
+    assert approx(vj.steer_x, 0.0, 0.02)
+}
+
+test "B6 repeated mood request for current target does not restart transition" {
+    let vj = PerpetualVj.new()
+    let a = AudioAnalyzer.new()
+    let m = AudioMetrics { bpm_x10: 0u32, audio_source: 3u32 }
+    for _i in 0..90u64 {
+        vj.apply_input(VjInput { mood_request: 3u32 }, mut a)
+        let _ = step_n(mut vj, m, 2u64)
+    }
+    assert vj.mood_weights[2] > 0.95
+}
+
+test "S1 RT particle force returns to baseline within 300ms" {
+    let vj = PerpetualVj.new()
+    let a = AudioAnalyzer.new()
+    let m = AudioMetrics {}
+    vj.apply_input(VjInput { connected: 1u32 }, mut a)
+    let base = step_n(mut vj, m, 120u64)
+    vj.apply_input(VjInput { connected: 1u32, rt: 1.0 }, mut a)
+    let _ = step_n(mut vj, m, 120u64)
+    vj.apply_input(VjInput { connected: 1u32 }, mut a)
+    let f = step_n(mut vj, m, 18u64)
+    assert approx(f.particle_force, base.particle_force, 0.05)
+}
+
+test "S3 L3 recenter eases roll and zoom within 300ms without 1-frame snap" {
+    let vj = PerpetualVj.new()
+    let a = AudioAnalyzer.new()
+    let m = AudioMetrics {}
+    vj.cam_roll = 1.5
+    vj.pad_ry = 1.0
+    vj.pad_ry_target = 1.0
+    vj.zoom = 1.8
+    vj.apply_input(VjInput { connected: 1u32 }, mut a)
+    vj.apply_input(VjInput { connected: 1u32, held: BTN_L3, pressed: BTN_L3 }, mut a)
+    vj.apply_input(VjInput { connected: 1u32, released: BTN_L3 }, mut a)
+    let f1 = step_n(mut vj, m, 1u64)
+    // Eased: does NOT snap straight to 0/1 in a single frame
+    assert f1.cam_roll > 0.5
+    assert f1.zoom > 1.2
+    // Complete return within 300 ms (18 total frames)
+    let f18 = step_n(mut vj, m, 17u64)
+    assert approx(f18.cam_roll, 0.0, 0.02)
+    assert approx(f18.zoom, 1.0, 0.02)
+}
+
+test "N1 L3 recenter wraps multi-turn camera roll to [-pi, pi] and eases to neutral within 300ms" {
+    let m = AudioMetrics {}
+
+    // Positive accumulated turns (~+5 turns = +31.0 rad -> wraps to ~-0.416 rad)
+    let vj_pos = PerpetualVj.new()
+    let a_pos = AudioAnalyzer.new()
+    vj_pos.cam_roll = 31.0
+    vj_pos.apply_input(VjInput { connected: 1u32 }, mut a_pos)
+    vj_pos.apply_input(VjInput { connected: 1u32, held: BTN_L3, pressed: BTN_L3 }, mut a_pos)
+    vj_pos.apply_input(VjInput { connected: 1u32, released: BTN_L3 }, mut a_pos)
+    let fp1 = step_n(mut vj_pos, m, 1u64)
+    assert fp1.cam_roll >= -3.15 && fp1.cam_roll <= 3.15
+    assert fp1.cam_roll < 0.0
+    let fp18 = step_n(mut vj_pos, m, 17u64)
+    assert approx(fp18.cam_roll, 0.0, 0.02)
+
+    // Negative accumulated turns (~-5 turns = -31.0 rad -> wraps to ~+0.416 rad)
+    let vj_neg = PerpetualVj.new()
+    let a_neg = AudioAnalyzer.new()
+    vj_neg.cam_roll = -31.0
+    vj_neg.apply_input(VjInput { connected: 1u32 }, mut a_neg)
+    vj_neg.apply_input(VjInput { connected: 1u32, held: BTN_L3, pressed: BTN_L3 }, mut a_neg)
+    vj_neg.apply_input(VjInput { connected: 1u32, released: BTN_L3 }, mut a_neg)
+    let fn1 = step_n(mut vj_neg, m, 1u64)
+    assert fn1.cam_roll >= -3.15 && fn1.cam_roll <= 3.15
+    assert fn1.cam_roll > 0.0
+    let fn18 = step_n(mut vj_neg, m, 17u64)
+    assert approx(fn18.cam_roll, 0.0, 0.02)
+
+    // Worst-case half turn (+pi rad) still eases cleanly within 300 ms
+    let vj_half = PerpetualVj.new()
+    let a_half = AudioAnalyzer.new()
+    vj_half.cam_roll = 3.1415927 + 6.2831855 * 4.0
+    vj_half.apply_input(VjInput { connected: 1u32 }, mut a_half)
+    vj_half.apply_input(VjInput { connected: 1u32, held: BTN_L3, pressed: BTN_L3 }, mut a_half)
+    vj_half.apply_input(VjInput { connected: 1u32, released: BTN_L3 }, mut a_half)
+    let fh1 = step_n(mut vj_half, m, 1u64)
+    assert fh1.cam_roll >= -3.15 && fh1.cam_roll <= 3.15
+    let fh18 = step_n(mut vj_half, m, 17u64)
+    assert approx(fh18.cam_roll, 0.0, 0.02)
+}
+
+priv fn metal_gate_signal(f: VjFrame) -> f32 {
+    let sig = f.input_level
+    if f.energy > sig { sig = f.energy }
+    if f.bass > sig { sig = f.bass }
+    if f.mid > sig { sig = f.mid }
+    if f.high > sig { sig = f.high }
+    if f.kick > sig { sig = f.kick }
+    if f.snare > sig { sig = f.snare }
+    if f.drop_flash > sig { sig = f.drop_flash }
+    for i in 0..8u64 {
+        if f.bands[i] > sig { sig = f.bands[i] }
+    }
+    sig
+}
+
+test "T22 quiet live, RMS-only probe, high-only input, 6.5s Auto fallback, Live Only silence, and 5-min sets" {
+    let dt: f32 = 0.016667
+
+    // 1. Quiet live audio at 0.020 across all bands stays LIVE and drives >0.012 on the Metal gate
+    let a_quiet = AudioAnalyzer.new()
+    let vj_quiet = PerpetualVj.new()
+    let quiet_live = VjAudioFrame {
+        bands: [0.020, 0.020, 0.020, 0.020, 0.020, 0.020, 0.020, 0.020]
+        rms: 0.0
+        peak: 0.0
+        live_active: 1u32
+        backend_kind: 1u32
+    }
+    let q_src = 9u32
+    let q_sig: f32 = 0.0
+    for _i in 0..600u64 {
+        let m = a_quiet.step(quiet_live, dt)
+        let f = vj_quiet.step(m, a_quiet.bands, dt, 3840u32, 2160u32, 60.0)
+        q_src = m.audio_source
+        q_sig = metal_gate_signal(f)
+    }
+    assert q_src == 0u32
+    assert q_sig >= 0.012
+
+    // 2. Shared RMS-only probe (#104): live_active=1, rms=0.00081, peak=0, bands=0 -> LIVE, input_level ~= 0.01296
+    let a_rms = AudioAnalyzer.new()
+    let vj_rms = PerpetualVj.new()
+    let rms_only = VjAudioFrame {
+        rms: 0.00081
+        live_active: 1u32
+        backend_kind: 1u32
+    }
+    let r_src = 9u32
+    let r_lvl: f32 = 0.0
+    for _i in 0..240u64 {
+        let m = a_rms.step(rms_only, dt)
+        let f = vj_rms.step(m, a_rms.bands, dt, 3840u32, 2160u32, 60.0)
+        r_src = m.audio_source
+        r_lvl = f.input_level
+    }
+    assert r_src == 0u32
+    assert approx(r_lvl, 0.01296, 0.0005)
+
+    // 3. High-only live input (bands 5..7 = 0.06, rest 0, rms 0) stays LIVE and drives >0.012
+    let a_hi = AudioAnalyzer.new()
+    let vj_hi = PerpetualVj.new()
+    let hi_only = VjAudioFrame {
+        bands: [0.0, 0.0, 0.0, 0.0, 0.0, 0.06, 0.06, 0.06]
+        rms: 0.0
+        peak: 0.0
+        live_active: 1u32
+        backend_kind: 1u32
+    }
+    let h_src = 9u32
+    let h_sig: f32 = 0.0
+    for _i in 0..240u64 {
+        let m = a_hi.step(hi_only, dt)
+        let f = vj_hi.step(m, a_hi.bands, dt, 3840u32, 2160u32, 60.0)
+        h_src = m.audio_source
+        h_sig = metal_gate_signal(f)
+    }
+    assert h_src == 0u32
+    assert h_sig >= 0.012
+
+    // 4. Below-threshold RMS (0.00079) in LiveOnly decays naturally to black and recovers without restart
+    let a_lo = AudioAnalyzer.new()
+    a_lo.cycle_mode() // Auto -> LiveOnly
+    let vj_lo = PerpetualVj.new()
+    let sub_rms = VjAudioFrame {
+        rms: 0.00079
+        live_active: 1u32
+        backend_kind: 1u32
+    }
+    let lo_lvl: f32 = 1.0
+    let lo_src = 0u32
+    for _i in 0..600u64 {
+        let m = a_lo.step(sub_rms, dt)
+        let f = vj_lo.step(m, a_lo.bands, dt, 3840u32, 2160u32, 60.0)
+        lo_lvl = f.input_level
+        lo_src = m.audio_source
+    }
+    assert lo_src == 3u32
+    assert lo_lvl < 0.001
+
+    let rec_src = 9u32
+    let rec_lvl: f32 = 0.0
+    for _i in 0..60u64 {
+        let m = a_lo.step(rms_only, dt)
+        let f = vj_lo.step(m, a_lo.bands, dt, 3840u32, 2160u32, 60.0)
+        rec_src = m.audio_source
+        rec_lvl = f.input_level
+    }
+    assert rec_src == 0u32
+    assert rec_lvl >= 0.012
+
+    // 5. Auto fallback timing preserved at ~6.5 s (still LIVE at 5.0 s, Club Synth after 6.5 s of silence)
+    let a_fb = AudioAnalyzer.new()
+    let vj_fb = PerpetualVj.new()
+    let normal_live = VjAudioFrame {
+        bands: [0.55, 0.45, 0.35, 0.30, 0.25, 0.25, 0.20, 0.18]
+        rms: 0.12
+        peak: 0.65
+        live_active: 1u32
+        backend_kind: 1u32
+    }
+    for _i in 0..120u64 {
+        let m = a_fb.step(normal_live, dt)
+        let _ = vj_fb.step(m, a_fb.bands, dt, 3840u32, 2160u32, 60.0)
+    }
+    let silent = VjAudioFrame { live_active: 1u32, backend_kind: 1u32 }
+    let src_5s = 9u32
+    for _i in 0..300u64 { // 5.0 s
+        let m = a_fb.step(silent, dt)
+        let _ = vj_fb.step(m, a_fb.bands, dt, 3840u32, 2160u32, 60.0)
+        src_5s = m.audio_source
+    }
+    assert src_5s == 0u32
+    let src_8s = 9u32
+    for _i in 0..180u64 { // +3.0 s -> 8.0 s total silence
+        let m = a_fb.step(silent, dt)
+        let _ = vj_fb.step(m, a_fb.bands, dt, 3840u32, 2160u32, 60.0)
+        src_8s = m.audio_source
+    }
+    assert src_8s == 2u32
+
+    // 6. Sustained 5-minute normal live music (18,000 frames) & 5-minute Club Synth (18,000 frames)
+    let a_live = AudioAnalyzer.new()
+    let vj_live = PerpetualVj.new()
+    let min_sig: f32 = 10.0
+    for i in 0..18000u64 {
+        let m = a_live.step(normal_live, dt)
+        let f = vj_live.step(m, a_live.bands, dt, 3840u32, 2160u32, 60.0)
+        if i >= 30u64 {
+            let s = metal_gate_signal(f)
+            if s < min_sig { min_sig = s }
+        }
+        assert f.blackout == 0.0
+        assert approx(f.mood_weights[0] + f.mood_weights[1] + f.mood_weights[2] + f.mood_weights[3], 1.0, 0.002)
+    }
+    assert min_sig > 0.035
+
+    let a_syn = AudioAnalyzer.new()
+    let vj_syn = PerpetualVj.new()
+    let syn_min: f32 = 10.0
+    for i in 0..18000u64 {
+        let m = a_syn.step(VjAudioFrame {}, dt)
+        let f = vj_syn.step(m, a_syn.bands, dt, 3840u32, 2160u32, 60.0)
+        // Skip initial 3.5s silence_sec=3.0..6.5 auto-detect window + blend-down
+        if i >= 360u64 {
+            let s = metal_gate_signal(f)
+            if s < syn_min { syn_min = s }
+        }
+    }
+    assert syn_min > 0.035
+}
+
+test "T26 world switches via key 2, arrow, X+RB, and Auto stay finite with valid scene/mood/blackout" {
+    let dt: f32 = 0.016667
+    for scen in 0u32..5u32 {
+        let a = AudioAnalyzer.new()
+        let vj = PerpetualVj.new()
+        for fr in 0u64..1200u64 {
+            let inp = VjInput { width: 3840u32, height: 2160u32, dt_sec: dt, fps: 60.0 }
+            if scen == 0u32 && fr == 360u64 { inp.mood_request = 2u32 }
+            if scen == 1u32 && fr == 360u64 { inp.scene_key = 2i32 }
+            if scen == 2u32 && fr == 360u64 { inp.flags = 64u32 }
+            if scen == 3u32 {
+                if fr >= 350u64 { inp.connected = 1u32 }
+                if fr >= 360u64 && fr <= 364u64 { inp.held = BTN_X }
+                if fr == 360u64 { inp.pressed = BTN_X }
+                if fr == 362u64 {
+                    inp.held = BTN_X | BTN_RB
+                    inp.pressed = BTN_RB
+                }
+                if fr == 363u64 { inp.released = BTN_RB }
+                if fr == 365u64 { inp.released = BTN_X }
+            }
+            vj.apply_input(inp, mut a)
+            let m = a.step(VjAudioFrame {}, dt)
+            let f = vj.step(m, a.bands, dt, 3840u32, 2160u32, 60.0)
+            assert f.scene_a < 12u32 && f.scene_b < 12u32
+            assert f.scene_morph >= 0.0 && f.scene_morph <= 1.0
+            assert f.blackout == 0.0
+            assert approx(f.mood_weights[0] + f.mood_weights[1] + f.mood_weights[2] + f.mood_weights[3], 1.0, 0.002)
+            if fr >= 360u64 {
+                assert metal_gate_signal(f) > 0.1
+            }
+        }
+        if scen == 0u32 || scen == 4u32 {
+            assert vj.auto_vj
+        } else {
+            assert !vj.auto_vj
+            assert vj.scene_a == 1u32
+            // Manual mode settles to centered camera (0, 0), exercising the shader origin path
+            assert approx(vj.cam_x, 0.0, 0.01)
+            assert approx(vj.cam_y, 0.0, 0.01)
+        }
+    }
+}
+
+test "T22 #133 non-admitted subthreshold spectrum fades to exact black in LiveOnly and recovers" {
+    let dt: f32 = 0.016667
+    let a = AudioAnalyzer.new()
+    a.cycle_mode() // Auto -> LiveOnly
+    let vj = PerpetualVj.new()
+    let sub_noise = VjAudioFrame {
+        bands: [0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002, 0.002]
+        rms: 0.00031
+        peak: 0.0004
+        live_active: 1u32
+        backend_kind: 1u32
+    }
+    let last_sig: f32 = 1.0
+    let last_src = 0u32
+    for _i in 0..600u64 {
+        let m = a.step(sub_noise, dt)
+        let f = vj.step(m, a.bands, dt, 3840u32, 2160u32, 60.0)
+        last_sig = metal_gate_signal(f)
+        last_src = m.audio_source
+    }
+    assert last_src == 3u32
+    assert last_sig < 0.0005
+
+    // Recover without restart once real quiet live audio arrives
+    let quiet_live = VjAudioFrame {
+        bands: [0.020, 0.020, 0.020, 0.020, 0.020, 0.020, 0.020, 0.020]
+        rms: 0.0
+        peak: 0.0
+        live_active: 1u32
+        backend_kind: 1u32
+    }
+    let rec_sig: f32 = 0.0
+    let rec_src = 9u32
+    for _i in 0..60u64 {
+        let m = a.step(quiet_live, dt)
+        let f = vj.step(m, a.bands, dt, 3840u32, 2160u32, 60.0)
+        rec_sig = metal_gate_signal(f)
+        rec_src = m.audio_source
+    }
+    assert rec_src == 0u32
+    assert rec_sig >= 0.012
 }

@@ -1,6 +1,6 @@
 Package {
     name: "hyperflux"
-    version: "0.1.0"
+    version: "1.0.0"
     entry: "hyperflux.main"
     ffi: .Some { value: Ffi {
         symbols: ["vj_*"]

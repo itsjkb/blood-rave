@@ -2,6 +2,34 @@
 #define HYPERFLUX_VJ_ABI_H
 
 #include <stdint.h>
+#if !defined(__METAL_VERSION__)
+#include <stddef.h>
+#endif
+
+// VjInput controller button bitmask (held / pressed / released)
+#define VJ_BTN_A           (1u << 0)
+#define VJ_BTN_B           (1u << 1)
+#define VJ_BTN_X           (1u << 2)
+#define VJ_BTN_Y           (1u << 3)
+#define VJ_BTN_LB          (1u << 4)
+#define VJ_BTN_RB          (1u << 5)
+#define VJ_BTN_L3          (1u << 6)
+#define VJ_BTN_R3          (1u << 7)
+#define VJ_BTN_DPAD_LEFT   (1u << 8)
+#define VJ_BTN_DPAD_RIGHT  (1u << 9)
+#define VJ_BTN_DPAD_UP     (1u << 10)
+#define VJ_BTN_DPAD_DOWN   (1u << 11)
+#define VJ_BTN_MENU        (1u << 12)
+#define VJ_BTN_VIEW        (1u << 13)
+#define VJ_BTN_SHARE       (1u << 14)
+#define VJ_BTN_GUIDE       (1u << 15)
+
+// VjInput.mood_request values (Shift+1..4)
+#define VJ_MOOD_NONE       0u
+#define VJ_MOOD_JUNGLE     1u
+#define VJ_MOOD_LOUNGE     2u
+#define VJ_MOOD_CLUB       3u
+#define VJ_MOOD_INDUSTRIAL 4u
 
 // Hardware audio backend reported by vj_audio_read():
 // 0 = none, 1 = macOS CoreAudio System Audio Tap, 2 = Mic/Input AudioQueue
@@ -29,9 +57,24 @@ typedef struct VjInput {
     float pointer_x;
     float pointer_y;
     float scroll_dy;
-    // bit 0=ptr, 1=rec, 2=kaleido, 3=warp, 4=color, 5=prev_sc, 6=next_sc, 7=pad,
+    // bit 0=ptr, 1=rec, 2=kaleido, 3=warp, 4=color, 5=prev_sc, 6=next_sc, 7=unused,
     // bit 8=mirror, 9=tile, 10=edge, 11=strobe, 12=clear_fx
     uint32_t flags;
+    // Raw clamped gamepad axes (no native dead zone; Blood owns 15% radial dead zone and trigger floor).
+    // Sticks [-1, 1], +X right, +Y up; triggers [0, 1].
+    float lx;
+    float ly;
+    float rx;
+    float ry;
+    float lt;
+    float rt;
+    // Raw gamepad button bitmasks (VJ_BTN_* bits 0..15)
+    uint32_t held;
+    uint32_t pressed;
+    uint32_t released;
+    uint32_t connected;
+    // Keyboard mood selection: 0 = none, 1..4 = Jungle/Lounge/Club/Industrial (Shift+1..4)
+    uint32_t mood_request;
 } VjInput;
 
 typedef struct VjFrame {
@@ -95,7 +138,43 @@ typedef struct VjFrame {
     //   bits 20..21: fx_edge (0=Off, 1=Sobel Neon Edge)
     //   bits 22..23: fx_strobe (0=Off, 1=Beat Strobe, 2=Invert Punch)
     uint32_t fx_flags;
+    // Performance modulation fields driven by Blood
+    float zoom;            // 0.65..1.8 around 1.0
+    float bloom_gain;      // 1.0..2.0
+    float particle_accent; // 0.0..1.0
+    float invert_pulse;    // 0.0..1.0
+    // Blended mood weights: [Jungle, Lounge, Club, Industrial], each 0..1, sum 1
+    float mood_weights[4];
 } VjFrame;
+
+#if !defined(__METAL_VERSION__)
+_Static_assert(sizeof(VjAudioFrame) == 48, "VjAudioFrame size mismatch");
+
+_Static_assert(offsetof(VjInput, flags) == 60, "VjInput.flags offset mismatch");
+_Static_assert(offsetof(VjInput, lx) == 64, "VjInput.lx offset mismatch");
+_Static_assert(offsetof(VjInput, ly) == 68, "VjInput.ly offset mismatch");
+_Static_assert(offsetof(VjInput, rx) == 72, "VjInput.rx offset mismatch");
+_Static_assert(offsetof(VjInput, ry) == 76, "VjInput.ry offset mismatch");
+_Static_assert(offsetof(VjInput, lt) == 80, "VjInput.lt offset mismatch");
+_Static_assert(offsetof(VjInput, rt) == 84, "VjInput.rt offset mismatch");
+_Static_assert(offsetof(VjInput, held) == 88, "VjInput.held offset mismatch");
+_Static_assert(offsetof(VjInput, pressed) == 92, "VjInput.pressed offset mismatch");
+_Static_assert(offsetof(VjInput, released) == 96, "VjInput.released offset mismatch");
+_Static_assert(offsetof(VjInput, connected) == 100, "VjInput.connected offset mismatch");
+_Static_assert(offsetof(VjInput, mood_request) == 104, "VjInput.mood_request offset mismatch");
+_Static_assert(sizeof(VjInput) == 108, "VjInput size mismatch");
+
+_Static_assert(offsetof(VjFrame, cam_roll) == 84, "VjFrame.cam_roll offset mismatch");
+_Static_assert(offsetof(VjFrame, blackout) == 108, "VjFrame.blackout offset mismatch");
+_Static_assert(offsetof(VjFrame, intensity) == 168, "VjFrame.intensity offset mismatch");
+_Static_assert(offsetof(VjFrame, fx_flags) == 316, "VjFrame.fx_flags offset mismatch");
+_Static_assert(offsetof(VjFrame, zoom) == 320, "VjFrame.zoom offset mismatch");
+_Static_assert(offsetof(VjFrame, bloom_gain) == 324, "VjFrame.bloom_gain offset mismatch");
+_Static_assert(offsetof(VjFrame, particle_accent) == 328, "VjFrame.particle_accent offset mismatch");
+_Static_assert(offsetof(VjFrame, invert_pulse) == 332, "VjFrame.invert_pulse offset mismatch");
+_Static_assert(offsetof(VjFrame, mood_weights) == 336, "VjFrame.mood_weights offset mismatch");
+_Static_assert(sizeof(VjFrame) == 352, "VjFrame size mismatch");
+#endif
 
 typedef void (*VjAudioRecordCallback)(const float *mono_samples, uint32_t count, double sample_rate);
 
@@ -111,16 +190,27 @@ int32_t vj_poll_events(VjInput *out);
 int32_t vj_render_frame(const VjFrame *frame);
 void vj_close_window(void);
 
+// Recorder completion outcome states for truthful UI reporting
+#define VJ_REC_OUTCOME_NONE    0
+#define VJ_REC_OUTCOME_SAVING  1
+#define VJ_REC_OUTCOME_SAVED   2
+#define VJ_REC_OUTCOME_FAILED  3
+
 // Internal native recorder hooks used by vj_metal.m
 int32_t vj_rec_start(void *mtl_device, uint32_t width, uint32_t height, char *out_path, uint32_t path_cap);
 int32_t vj_rec_is_active(void);
 float vj_rec_elapsed_sec(void);
 void vj_rec_submit_texture(void *mtl_cmd_buf, void *mtl_src_texture);
 void vj_rec_stop(char *out_saved_path, uint32_t path_cap);
+void vj_rec_wait_finalize(void);
+void vj_rec_get_stats(uint64_t *out_written, uint64_t *out_dropped, uint64_t *out_audio, int32_t *out_failed, int32_t *out_finalizing);
+void vj_rec_get_extra_stats(uint64_t *out_alloc_failures, uint64_t *out_discarded_after_stop);
+uint64_t vj_rec_get_submitted(void);
+uint64_t vj_rec_get_outcome(int32_t *out_state, char *out_name, uint32_t name_cap);
 
 // Internal native Bluetooth gamepad hooks (GameController.framework)
 void vj_gamepad_start(void);
-void vj_gamepad_poll(VjInput *io_input, float dt_sec, float *out_roll_rate, float *out_analog_blackout, char *out_name, uint32_t name_cap);
+void vj_gamepad_poll(VjInput *io_input, char *out_name, uint32_t name_cap);
 void vj_gamepad_stop(void);
 
 #endif
