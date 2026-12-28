@@ -31,7 +31,7 @@ blood check && blood test && blood lint && blood build -o ./bloodrave
 
 1. **Play a track.** Allow your terminal to capture system audio if macOS prompts you. Press <kbd>H</kbd> to see the active [audio source](#audio).
 2. **Choose a display.** Move the window to your screen or TV and press <kbd>F</kbd> for fullscreen. Blood Rave uses HDR via EDR where available and falls back to SDR.
-3. **Try the controls.** Press <kbd>9</kbd> for Laser, then <kbd>Shift</kbd> + <kbd>3</kbd> for Vegas Club. Press <kbd>Space</kbd> on the next kick to fire a shockwave.
+3. **Try the controls.** Press <kbd>9</kbd> for Laser, then <kbd>Shift</kbd> + <kbd>3</kbd> for Vegas Club. Tap <kbd>Space</kbd> for a drop, or hold for up to four beats and release on the kick for a stronger hit.
 
 The app starts windowed in Tulum Jungle at 1.00× energy with Auto-VJ on and the panel hidden. The display stays awake during playback. The fullscreen cursor hides after two seconds of inactivity.
 
@@ -121,7 +121,7 @@ Connect over Bluetooth or USB-C before or after launch. Sticks have a 15% radial
 | Right stick up / down | Zoom in to 1.8× / out to 0.65× while held |
 | `LT` | Dim to black (analog) |
 | `RT` | Add bloom and particle force while held |
-| `A` | Fire a drop |
+| `A` | Tap for a drop or hold to charge and release on the beat |
 | `B` | Next palette |
 | `X` (tap and release) | Next color spread |
 | `Y` | Resume Auto-VJ (eases in over one beat) |
@@ -180,7 +180,7 @@ World keys follow this order.
 | `Z` | Clear stacked FX |
 | `M` | Audio mode: Auto / Live Only / Synth |
 | `B` | Latch blackout on / off |
-| `Space` or click | Fire a drop |
+| `Space` or stage click | Tap for a drop or hold to charge and release on the beat |
 | Mouse move / scroll | Steer / energy (0.40×–2.20×) |
 | `Esc` or `Q` | Quit |
 

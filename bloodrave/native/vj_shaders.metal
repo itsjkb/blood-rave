@@ -70,9 +70,25 @@ static inline float beat_gain(float4 w, float intensity) {
     return dot(w, float4(0.75, 0.45, 1.20, 1.10)) * sqrt(clamp(intensity, 0.4, 2.2));
 }
 
+// Blood owns the gesture and echo clocks. Here a tap is 5/8 of full pressure.
+static inline float charge(constant VjFrame &u) {
+    return float(u.fx_flags >> 24u) * (1.0 / 255.0);
+}
+
+static inline float pressure(constant VjFrame &u) {
+    return saturate(u.drop_flash * 0.625);
+}
+
+static inline float impact(constant VjFrame &u, float4 w) {
+    float p = pressure(u);
+    // Lounge coasts through the decay, Industrial snaps back to the grid.
+    return p + 0.62 * w.y * (sqrt(p) - p) + 0.68 * w.w * (p * p - p);
+}
+
 static inline float focal_length(constant VjFrame &u, float4 w) {
-    float recoil = beat_gain(w, u.intensity) * (0.085 * u.kick + (0.10 + 0.13 * w.z) * u.drop_flash);
-    return (1.15 - min(recoil, 0.46)) * clamp(u.zoom, 0.65, 1.80);
+    float recoil = beat_gain(w, u.intensity) * 0.085 * u.kick;
+    float focus = 1.0 - 0.19 * charge(u) + 0.12 * impact(u, w);
+    return (1.15 - min(recoil, 0.46)) * focus * clamp(u.zoom, 0.65, 1.80);
 }
 
 // A centered camera and a ray with no hit give an exact zero vector. Supply
@@ -92,6 +108,7 @@ static inline float3 finite_light(float3 rgb) {
 // and quiet sustained notes without generating light from silence.
 static inline float audio_gate(constant VjFrame &u) {
     float signal = max(max(u.energy, u.input_level), max(u.kick, u.drop_flash));
+    signal = max(signal, charge(u));
     signal = max(signal, max(u.bass, 0.54 * u.mid + 0.74 * u.high + 0.44 * u.snare));
     for (uint i = 0; i < 8; ++i) signal = max(signal, u.bands[i]);
     return smoothstep(0.001, 0.012, signal);
@@ -244,7 +261,9 @@ kernel void update_particles(
     ) * (0.65 + u.mid * 1.4 + u.high * 1.2);
 
     // Kick, Snare & Hi-Hat percussion shockwave impulses
-    float shock = (u.kick * 2.2 + u.snare * 1.8 + u.drop_flash * 6.5) * beat_gain(w, inten);
+    float gather = charge(u);
+    float punch = impact(u, w);
+    float shock = (u.kick * 2.2 + u.snare * 1.8 + punch * 7.2) * beat_gain(w, inten);
     float3 radial = float3(p.xy / r, -0.45) * (shock + u.particle_accent * 7.0);
     // Snare hits add a crisp tangential snap; hi-hats inject electric micro-jitter
     tangent += float3(-p.y / r, p.x / r, 0.0) * (u.snare * 2.8);
@@ -252,16 +271,20 @@ kernel void update_particles(
 
     float target_r = 1.4 + 1.5 * fract(seed * 7.31) + u.bass * 0.7;
     float3 attract = float3(-p.x, -p.y, 0.0) * ((r - target_r) * 0.85);
-    float z_flow = -(2.4 + u.energy * 3.8 + u.kick * 3.0);
+    // Gather in three dimensions without collapsing the orbit to one pixel.
+    float z_flow = -(2.4 + u.energy * 3.8 + u.kick * 3.0) * (1.0 - 0.74 * gather);
+    attract.xy -= gather * (p.xy - 0.5 * float2(u.cam_x, u.cam_y)) * (2.4 + 1.5 * w.z);
+    tangent *= 1.0 - 0.73 * gather;
 
     // Club lifts the spray, Industrial pulls sparks toward the nearest rail.
-    curl.y -= w.z * (u.buildup + u.drop_flash) * 2.0;
+    curl.y -= w.z * (u.buildup + punch * 1.5) * 2.0;
     float2 rail = abs(p.x) > abs(p.y) ? float2(0.0, p.y) : float2(p.x, 0.0);
     attract.xy -= w.w * rail * 2.8;
     v = mix(v, (tangent + curl) * (1.0 - 0.78 * w.w) + attract + float3(0.0, 0.0, z_flow),
             clamp(dt * 4.5, 0.0, 1.0));
     v += radial * dt * 5.0;
     p += v * dt * speed;
+    p.z -= dt * punch * (6.0 + 8.0 * seed + 4.0 * w.w - 2.5 * w.y);
 
     life -= dt * (0.20 + 0.25 * fract(seed * 13.7));
 
@@ -359,7 +382,7 @@ static inline float sdf_lattice(float3 p, constant VjFrame &u) {
     float by = length(cell.xz) - (0.09 + u.mid * 0.07);
     float bz = length(cell.xy) - (0.09 + u.high * 0.07);
     float beams = min(bx, min(by, bz));
-    float orb = length(cell) - (0.28 + u.kick * 0.24 + u.drop_flash * 0.25);
+    float orb = length(cell) - (0.28 + u.kick * 0.24 + pressure(u) * 0.25);
 
     float corridor = 0.85 - length(p.xy);
     return max(min(beams, orb), corridor);
@@ -399,7 +422,7 @@ static inline float sdf_jelly(float3 p, constant VjFrame &u) {
                              u.cam_z + 5.48 + 0.74 * sin(u.cam_z * 0.32));
     cell.xy = rot2(0.22 * sin(0.72 * t) - 0.15) * cell.xy;
     cell.yz = rot2(0.24 + 0.12 * cos(0.48 * t)) * cell.yz;
-    float pulse = 1.0 + 0.10 * sin(t * 2.6) + u.kick * 0.12 + u.bass * 0.10 + u.drop_flash * 0.12;
+    float pulse = 1.0 + 0.10 * sin(t * 2.6) + u.kick * 0.12 + u.bass * 0.10 + pressure(u) * 0.12;
     float a = polar_angle(cell.xz);
     float rib = cos(a * 12.0 + cell.y * 1.6 + t * 0.65);
     float r = length(cell.xz);
@@ -491,7 +514,7 @@ static inline float sdf_mycelium(float3 p, constant VjFrame &u) {
     float vines = smin(v1, smin(v2, v3, 0.22), 0.22);
 
     // Glowing synaptic spore bulbs where tendrils intersect
-    float spore = length(cell) - (0.24 + u.kick * 0.22 + u.drop_flash * 0.18);
+    float spore = length(cell) - (0.24 + u.kick * 0.22 + pressure(u) * 0.18);
 
     float corridor = 0.88 - length(p.xy);
     return max(smin(vines, spore, 0.28), corridor);
@@ -664,7 +687,10 @@ static inline float2 shape_lens(float2 uv, float4 w, float hit, constant VjFrame
     lens += bend * min(r, 0.55) * (0.055 + 0.085 * u.mid)
           * (w.x * 1.15 + w.y * 0.62 + w.z * 0.17);
     lens.y += w.y * 0.035 * sin(4.0 * uv.x + u.time_sec * 0.48 + u.mid);
-    lens.x *= 1.0 - w.z * (0.13 * u.drop_flash + 0.07 * hit) * (0.65 - uv.y);
+    float punch = impact(u, w);
+    lens.x *= 1.0 - w.z * (0.17 * punch + 0.07 * hit) * (0.65 - uv.y);
+    lens += w.x * punch * bend * min(0.078, r * 0.13);
+    lens.y *= 1.0 - w.w * punch * 0.16;
     return lens;
 }
 
@@ -685,46 +711,53 @@ static inline float3 light_surface(float3 p, float2 lens, float4 w, float depth,
     float lift = 0.14 + low * 0.86;
     float spec = 0.16 + high * 0.84;
     float lit = 0.56 + 0.72 * wave;
+    float gather = charge(u);
+    float punch = impact(u, w);
 
     if (w.x > 0.0) {
         // Branch pairs grow off each stem. A travelling amber front catches their tips.
-        float along = p.z * 0.42 - phase + 0.15 * sin(3.0 * a + phase);
+        float along = p.z * 0.42 - phase + 0.15 * sin(3.0 * a + phase) - punch * 0.39;
         float across = a * (12.0 / 6.2831853) + 0.19 * sin(along * 3.0 + a * 4.0 + u.mid);
         float stem = abs(fract(across) - 0.5);
         float branch = abs(fract(along + stem * (1.65 + 0.4 * u.mid)) - 0.5);
         float vein = exp2(-30.0 * stem) + exp2(-38.0 * branch - 3.5 * stem);
         float sap = smoothstep(0.55, 1.0, sin(5.0 * along - u.time_sec * 1.5 + wave));
+        float bud = exp2(-13.0 * branch - 9.0 * abs(stem - 0.28));
         color += w.x * (diffuse * glow * lift * lit * (0.46 + vein * 2.6)
-                      + sheen * wire * spec * (0.016 + vein * (0.24 + sap * 4.8)));
+                      + sheen * wire * spec * (0.016 + vein * (0.24 + sap * 4.8))
+                      + rim * punch * (glow + wire) * (bud * 2.7 + vein * (0.32 + high)));
     }
     if (w.y > 0.0) {
         float silk = 0.5 + 0.5 * sin(p.x * 2.3 + p.z * 0.68 + sin(p.y * 2.0 + phase + u.mid) * 1.7);
         float copper = silk * silk * silk;
+        float velvet = punch * (0.16 + 0.74 * silk) * (0.26 + glow + 0.18 * wire);
         color += w.y * (diffuse * glow * (0.22 + lift) * (0.28 + 0.62 * silk)
-                      + sheen * spec * (wire * (0.045 + 0.72 * copper) + glow * copper * 0.12));
+                      + sheen * spec * (wire * (0.045 + 0.72 * copper) + glow * copper * 0.12)
+                      + mix(base, rim, copper * 0.72) * velvet);
     }
     if (w.z > 0.0) {
         // A pair of moving rig lights below the frame. Perspective opens on the drop.
         float height = 0.63 - lens.y + 0.11 * sin(phase * 2.0) + 0.08 * u.buildup;
         float angle = polar_angle(float2(max(0.025, height), abs(lens.x) - 0.36 - 0.12 * sin(phase)));
-        float fan = angle * (6.8 - 1.65 * u.drop_flash) + 0.31 * sin(phase * 1.9 + u.mid);
+        float fan = angle * (6.8 + 4.0 * gather - 2.45 * punch) + 0.31 * sin(phase * 1.9 + u.mid);
         float beam = abs(fract(fan) - 0.5);
-        float cone = smoothstep(0.0, 0.42, height) * (1.0 - smoothstep(1.04, 1.48, abs(angle)));
+        float cone = smoothstep(0.0, 0.42, height) * (1.0 - smoothstep(1.04, 1.48, abs(angle) + gather * 0.76));
         float rise = 0.5 + 0.5 * sin(9.0 * height - u.time_sec * 3.6 + 0.18 * depth);
         float rays = cone * (exp2(-beam * 76.0) + 0.08 * exp2(-beam * 14.0))
-                   * (0.06 + 0.22 * lift + high * 0.34 + u.drop_flash) * (0.20 + rise)
+                   * (0.06 + 0.22 * lift + high * 0.34 + 1.46 * punch + 0.48 * gather) * (0.20 + rise)
                    * (0.40 + 0.60 * smoothstep(1.5, 5.0, depth));
         float3 laser = mix(base, rim, 0.5 + 0.5 * sin(3.14159265 * fan));
         color += w.z * (diffuse * glow * lift * lit * (0.08 + 0.37 * rise)
                       + sheen * wire * spec * (0.016 + 0.68 * (1.0 - rise)) + laser * rays * (1.0 + hit));
     }
     if (w.w > 0.0) {
-        float slab = abs(fract(p.z * 0.58 + 0.15 * hit) - 0.5);
-        float cut = abs(fract(p.y * 1.48 + 0.18 * hit) - 0.5);
+        float slab = abs(fract(p.z * 0.58 + 0.15 * hit + 0.35 * punch) - 0.5);
+        float cut = abs(fract(p.y * 1.48 + 0.18 * hit - sign(p.y) * punch * 0.26) - 0.5);
         float slit = exp2(-68.0 * min(slab, cut)) * (0.15 + hit + 0.3 * high);
         float steel = smoothstep(0.12, 0.35, slab) * (0.036 + 0.28 * slab);
         color += w.w * (diffuse * (glow * lift + wire * spec) * steel
-                      + sheen * slit * (wire + 0.42 * glow) * 1.8);
+                      + sheen * slit * (wire + 0.42 * glow) * 1.8
+                      + rim * punch * (wire + glow) * exp2(-35.0 * min(cut, slab)) * 3.2);
     }
     return color;
 }
@@ -738,7 +771,9 @@ fragment float4 raymarch_fs(
 
     float4 w = moods(u);
     float gain = beat_gain(w, u.intensity);
-    float hit = min(1.55, (u.kick + 0.72 * u.drop_flash) * gain);
+    float gather = charge(u);
+    float punch = impact(u, w);
+    float hit = min(1.55, (u.kick + 1.10 * punch) * gain);
     float bass = max(u.bass, dot(float2(u.bands[0], u.bands[1]), float2(0.65, 0.35)));
     float treble = 0.54 * u.mid + 0.74 * u.high + 0.44 * u.snare;
     float gate = audio_gate(u);
@@ -750,7 +785,12 @@ fragment float4 raymarch_fs(
     uv = rot2(u.cam_roll) * uv;
     float2 lens = shape_lens(uv, w, hit, u);
     float3 ro = float3(u.cam_x, u.cam_y, u.cam_z);
+    ro.z += punch * (0.38 + 0.16 * w.w - 0.17 * w.y) - 0.16 * gather;
     float3 rd = normalize(float3(lens, focal_length(u, w)));
+    // Transform the ray once into the expanding world. Compensate step size
+    // when compressed so narrow geometry still gets sampled.
+    float scale = 1.0 - 0.13 * gather + punch * (0.12 + 0.05 * w.x + 0.05 * w.z);
+    float3 ray = float3(rd.xy / scale, rd.z);
 
     // Accumulate density near tangencies. Evaluate the palette and pulse once
     // per pixel rather than twice per step, keeping room for simultaneous morphs.
@@ -761,7 +801,7 @@ fragment float4 raymarch_fs(
     float weight = 0.0;
     float transmission = 1.0;
     for (int i = 0; i < 48; i++) {
-        float d = abs(map_world(ro + rd * t, u));
+        float d = abs(map_world(ro + ray * t, u)) * min(scale, 1.0);
         float nearFade = smoothstep(0.34, 1.10, t) * transmission;
         float density = saturate(1.0 - d * (4.8 - w.y * 1.65));
         density *= density * nearFade;
@@ -779,35 +819,43 @@ fragment float4 raymarch_fs(
         if (t > 24.0) break;
     }
     depth /= max(0.0001, weight);
-    float low = min(1.55, 0.65 * bass + hit * 0.58 + u.drop_flash * 0.45);
+    float low = min(1.55, 0.65 * bass + hit * 0.58 + punch * 0.70);
     float high = min(1.5, treble + 0.17 * low);
     float fog = exp2(-depth * 0.155);
     glow = fog * glow * glow / (90.0 + glow * glow) * 2.25;
     wire = fog * wire * wire / (8.0 + wire * wire) * 3.1;
-    float3 current = light_surface(ro + rd * depth, lens, w, depth, glow, wire, hit, low, high, u);
+    float3 current = light_surface(ro + ray * depth, lens, w, depth, glow, wire, hit, low, high, u);
 
     // Keep the occulted disk dark while letting the foreground orbit pass.
     float eclipse = mix(float(u.scene_a == 11u), float(u.scene_b == 11u), u.scene_morph);
     if (eclipse > 0.0) {
-        float3 center = float3(-ro.xy, 5.3 + 0.85 * sin(u.cam_z * 0.28));
+        float3 center = float3(-ro.xy, 5.3 + 0.85 * sin(u.cam_z * 0.28) - (ro.z - u.cam_z));
+        float3 axis = normalize(ray);
         float radius = 1.15 + u.kick * 0.22 + u.bass * 0.14;
-        float limb = length(cross(center, rd)) - radius;
-        float foreground = 1.0 - smoothstep(0.0, 0.3, depth - dot(center, rd) + radius + 0.20);
+        float limb = length(cross(center, axis)) - radius;
+        float foreground = 1.0 - smoothstep(0.0, 0.3, depth * length(ray) - dot(center, axis) + radius + 0.20);
         float disk = 1.0 - smoothstep(-0.11, 0.03, limb);
         current *= 1.0 - eclipse * (1.0 - foreground) * disk;
         current += eclipse * rim_light(w) * exp2(-abs(limb) * 26.0) * (0.22 + low + high);
     }
 
+    // Concentrate existing light along the view axis while held. On release
+    // the bass fills forms and the treble catches their sharp edges.
+    float focus = exp2(-dot(uv, uv) * 10.0);
+    current *= 1.0 + gather * (1.25 * focus - 0.54) + punch * (0.38 + 0.32 * bass);
+    current += rim_light(w) * (wire * high * punch * 0.21 + gather * focus * (0.055 + 0.48 * glow));
+
     // Frame-rate independent history with separate persistence for each mood.
     bool spiral = (u.fx_flags & 0xFu) == 3u;
     float dt = clamp(u.dt_sec, 0.001, 0.05);
     float spin = (spiral ? 0.76 : 0.10) + 0.18 * u.mid + 0.22 * u.snare;
-    float pull = (spiral ? 1.12 : 0.32) + hit * 0.85;
+    float pull = (spiral ? 1.12 : 0.32) + hit * 0.85 - 2.5 * gather + 1.85 * punch;
     float2 fb_uv = rot2(dt * spin) * ((in.uv - 0.5) * (1.0 - dt * pull)) + 0.5;
     current = finite_light(current);
     float3 prev = finite_light(prev_hdr.sample(lin, fb_uv).rgb);
     float hold = dot(w, float4(0.53, 0.89, 0.38, 0.13)) + (u.feedback - 0.55) * 0.16;
     if (spiral) hold = mix(hold, 0.89, 0.58);
+    hold *= 1.0 - punch * (0.74 - 0.33 * w.y);
     hold = pow(clamp(hold, 0.08, 0.93), 60.0 * dt);
     float3 blended = mix(current, prev, hold) + current * (0.075 * hold);
     return float4(blended * gate, 1.0);
@@ -821,6 +869,8 @@ struct ParticleOut {
     float point_size [[point_size]];
     float3 color;
     float alpha;
+    float2 axis;
+    float streak;
 };
 
 vertex ParticleOut particle_vs(
@@ -839,6 +889,8 @@ vertex ParticleOut particle_vs(
     float aspect = max(u.width, 1.0) / max(u.height, 1.0);
     float4 w = moods(u);
     float fov = focal_length(u, w);
+    float gather = charge(u);
+    float punch = impact(u, w);
 
     float2 ndc;
     ndc.x = (xy.x * fov) / (z * aspect);
@@ -862,24 +914,29 @@ vertex ParticleOut particle_vs(
     float all_sig = max(u.bands[0] * 0.65 + u.bands[1] * 0.35, max(u.kick, max(u.mid * 0.75, max(u.high * 0.80, u.drop_flash))));
     float p_gate = max(0.40 * audio_gate(u), smoothstep(0.04, 0.20, max(perc_drive, all_sig * 0.60)));
     float accent = u.particle_accent;
-    float p_pump = 0.18 + pow(clamp(perc_drive * 0.95 + u.drop_flash * 0.65, 0.0, 1.4), 1.35);
+    float p_pump = 0.18 + pow(clamp(perc_drive * 0.95 + punch + 0.26 * gather, 0.0, 1.4), 1.35);
     // Reveal more seeds progressively without respawning or changing the particle budget.
-    float activity = 0.17 + 0.24 * u.intensity + 0.42 * accent + 0.20 * u.drop_flash;
+    float activity = 0.17 + 0.24 * u.intensity + 0.42 * accent + 0.29 * punch + 0.14 * gather;
     float visible = 1.0 - smoothstep(activity - 0.10, activity + 0.10, seed);
     // High/vocal particles stay pinpoint crisp; bass/kick particles swell big & dramatic
     float size_boost = (role <= 1u)
         ? (0.75 + u.kick * 0.95 + u.bass * 0.55)
         : ((role <= 4u) ? (0.42 + u.snare * 0.50) : (0.32 + u.high * 0.55));
-    out.point_size = clamp(size * size_boost * (0.48 + 0.55 * p_gate + 0.64 * accent), 1.0, 32.0);
+    // Depth motion projects radially, with longer streaks on nearby particles.
+    float dist = length(xy);
+    out.axis = dist > 0.0001 ? xy / dist : float2(1.0, 0.0);
+    out.streak = punch * (0.48 + 0.52 * fract(seed * 7.3)) * saturate(0.5 + dist / z);
+    float trail = out.streak * (5.0 + 24.0 / (1.0 + z)) * max(0.65, scale_factor);
+    out.point_size = clamp(size * size_boost * (0.48 + 0.55 * p_gate + 0.64 * accent) + trail, 1.0, 40.0);
     float3 base_col = palette(float(role) / 8.0 + seed * 0.65 + u.time_sec * 0.14 + band * 0.22, u);
     float spark = (role >= 5u) ? clamp(u.high * 0.50, 0.0, 0.55) : ((role >= 2u) ? clamp(u.snare * 0.40, 0.0, 0.45) : 0.0);
     float3 light = role <= 1u ? body_light(w) : rim_light(w);
     float3 tinted = mix(light, base_col, 0.40 - 0.22 * w.w);
     out.color = mix(tinted, float3(1.0, 0.98, 0.95), spark) * (p_pump + accent)
-              * (0.68 + u.drop_flash * 0.55);
+              * (0.68 + punch * 0.74);
     float fade = smoothstep(0.0, 0.2, life) * (1.0 - smoothstep(0.7, 1.0, life))
                * (1.0 - smoothstep(11.0, 17.5, z)) * smoothstep(0.25, 0.8, z);
-    out.alpha = visible * fade * p_gate * (0.10 + 0.32 * perc_drive + 0.14 * band + 0.22 * accent);
+    out.alpha = visible * fade * p_gate * (0.10 + 0.32 * perc_drive + 0.14 * band + 0.22 * accent + 0.18 * punch);
     if (out.alpha <= 0.0 || u.blackout >= 0.999) out.position.w = -1.0;
     return out;
 }
@@ -889,9 +946,11 @@ fragment float4 particle_fs(
     float2 pcoord [[point_coord]]
 ) {
     float2 d = pcoord * 2.0 - 1.0;
-    float r2 = dot(d, d);
+    float across = dot(d, float2(-in.axis.y, in.axis.x));
+    float along = dot(d, in.axis);
+    float r2 = dot(d, d) + across * across * in.streak * (7.0 + 24.0 * in.streak);
     if (r2 > 1.0) discard_fragment();
-    float core = exp(-r2 * 4.5);
+    float core = exp(-r2 * (4.5 - 2.6 * in.streak)) * (1.0 + along * in.streak);
     float halo = exp(-r2 * 1.8) * 0.45;
     return float4(in.color * (core + halo), in.alpha * (core + halo));
 }
@@ -952,7 +1011,9 @@ static inline float3 composite(FullscreenOut in, constant VjFrame &u,
 
     // Stackable FX 4: Tri-Axis Prism Split Refraction (fx_warp == 2)
     float ca_mul = (fx_warp == 2u) ? 4.2 : 1.0;
-    float ca = (0.0006 + u.chromatic * 0.0024 + u.drop_flash * 0.005) * dist * ca_mul;
+    float4 w = moods(u);
+    float punch = impact(u, w);
+    float ca = (0.0006 + u.chromatic * 0.0024 + punch * 0.0035) * dist * ca_mul;
     float2 dir = (dist > 0.0001) ? (from_center / dist) : float2(0.0);
 
     float r = hdr.sample(lin, uv + dir * ca).r;
@@ -974,13 +1035,12 @@ static inline float3 composite(FullscreenOut in, constant VjFrame &u,
         col = col * 0.35 + edge;
     }
 
-    // RT can bloom a quiet line. Without it, only the low end drives the halo.
-    float4 w = moods(u);
+    // Bloom follows the scene's highlights. RT can also lift a quiet line.
     float rt = clamp(u.bloom_gain, 1.0, 2.0);
     float drive = smoothstep(0.12, 0.88, max(u.kick, u.bass * 0.85 + u.drop_flash));
     drive = max(drive, (rt - 1.0) * 0.68);
     if (drive > 0.01) {
-        float radius = (1.5 + 2.5 * drive + 4.0 * w.y) * max(0.5, u.height / 1080.0);
+        float radius = (1.5 + 2.5 * drive + 4.0 * w.y + punch * (3.0 + 4.5 * w.y)) * max(0.5, u.height / 1080.0);
         float3 bloom = float3(0.0);
         for (int i = 0; i < 8; i++) {
             float ang = float(i) * 0.78539816;
@@ -988,11 +1048,8 @@ static inline float3 composite(FullscreenOut in, constant VjFrame &u,
             float3 s = hdr.sample(lin, uv + off).rgb;
             bloom += s * smoothstep(0.06, 0.72, max(s.r, max(s.g, s.b)));
         }
-        col += bloom * (drive * rt * (0.035 + 0.022 * w.y - 0.015 * w.w));
+        col += bloom * (drive * rt * (0.035 + 0.022 * w.y - 0.015 * w.w + 0.03 * punch));
     }
-    float2 centered = (uv - 0.5) * float2(u.width / max(u.height, 1.0), 1.0);
-    float front = abs(length(centered) - (1.0 - u.drop_flash) * 0.95);
-    col += rim_light(w) * u.drop_flash * exp2(-front * 30.0) * (0.34 + w.z * 0.85);
 
     float2 screen = in.uv - 0.5;
     col *= 1.0 - dot(screen, screen) * 0.94;

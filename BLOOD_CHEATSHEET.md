@@ -142,7 +142,8 @@ Full tables, setup and troubleshooting: [`README.md`](README.md).
 | Left stick | Steer | Mouse move |
 | Right stick X / Y | Spin / zoom | — |
 | `LT` / `RT` | Dim / bloom + particles | `B` latches blackout |
-| `A` / Guide | Drop | `Space`, click |
+| `A` | Tap for a drop or hold up to four beats and release | `Space`, stage click |
+| Guide | Instant drop | — |
 | `B` | Palette | `P` |
 | `X` tap | Color spread | `C` |
 | `Y` | Resume Auto | `0` |
