@@ -1186,7 +1186,6 @@ static void update_hud_text(const VjFrame *u) {
         }
     }
 
-    float bpm = (float)u->bpm_x10 * 0.1f;
     NSString *edrTag = (g_vj.edrHeadroom > 1.05f) ? @"EDR" : @"SDR";
     if (vj_rec_is_active()) {
         int sec = (int)vj_rec_elapsed_sec();
@@ -1211,13 +1210,9 @@ static void update_hud_text(const VjFrame *u) {
         set_btn_style(g_vj.recButton, @"[R] Record", dimCol);
     } else {
         g_vj.perfLabel.textColor = [NSColor colorWithWhite:0.74 alpha:1.0];
-        if (g_vj.padConnected) {
-            g_vj.perfLabel.stringValue = [NSString stringWithFormat:@"PAD · %.0f FPS · %.0f\u00D7%.0f · %.0f BPM · %@",
-                                          u->fps, u->width, u->height, bpm, edrTag];
-        } else {
-            g_vj.perfLabel.stringValue = [NSString stringWithFormat:@"%.0f FPS · %.0f\u00D7%.0f · %.0f BPM · %@",
-                                          u->fps, u->width, u->height, bpm, edrTag];
-        }
+        NSString *tempo = u->bpm_x10 ? [NSString stringWithFormat:@"%.0f", u->bpm_x10 * 0.1] : @"—";
+        g_vj.perfLabel.stringValue = [NSString stringWithFormat:@"%@%.0f FPS · %.0f\u00D7%.0f · %@ BPM · %@",
+                                      g_vj.padConnected ? @"PAD · " : @"", u->fps, u->width, u->height, tempo, edrTag];
         set_btn_style(g_vj.recButton, @"[R] Record", dimCol);
     }
 }

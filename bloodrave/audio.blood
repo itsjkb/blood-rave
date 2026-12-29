@@ -35,7 +35,11 @@ pub struct AudioMetrics {
     pub kick: f32 = 0.0
     pub snare: f32 = 0.0
     pub buildup: f32 = 0.0
+    pub treble_lift: f32 = 0.0
+    pub roll_hit: f32 = 0.0
     pub beat_phase: f32 = 0.0
+    // Internal only. Predictive motion fades independently of actual attacks.
+    pub prediction: f32 = 0.0
     pub beat_trigger: bool = false
     pub drop_trigger: bool = false
     /// 0 = SYS AUDIO LIVE, 1 = MIC LIVE, 2 = CLUB SYNTH, 3 = LIVE ONLY WAITING
@@ -45,6 +49,39 @@ pub struct AudioMetrics {
     pub bpm_x10: u32 = 1280u32
 }
 
+// A short interval clock avoids losing frame precision during long sets.
+@derive(Copy)
+priv struct LiveClock {
+    priv period: f32 = 0.5
+    priv phase: f32 = 0.0
+    priv correction: f32 = 0.0
+    priv since_hit: f32 = 3.0
+    priv confidence: f32 = 0.0
+    priv locked: bool = false
+    priv prediction: f32 = 0.0
+    priv candidate: f32 = 0.0
+    priv anchor: f32 = 0.0
+}
+
+// The sustained snare accent has a 110 ms refractory period. Detect short
+// rolls independently so a 32nd note can still send a light down the rig.
+priv struct SnareRoll {
+    priv last: [f32; 8] = [0.0; 8]
+    priv texture: [f32; 8] = [0.0; 8]
+    priv candidate: f32 = 0.0
+    priv age: f32 = 1.0
+    priv hold: f32 = 0.0
+    priv spacing: f32 = 0.0
+    priv cadence: f32 = 0.0
+    priv drum_mix: f32 = 0.0
+    priv chain: u32 = 0u32
+    priv target: f32 = 0.0
+    priv amount: f32 = 0.0
+    priv peak: f32 = 0.0
+    priv floor: f32 = 0.0
+    priv tension: f32 = 0.0
+}
+
 pub struct AudioAnalyzer {
     pub mode: AudioMode = .Auto
     pub bands: [f32; 8] = [0.0; 8]
@@ -52,21 +89,22 @@ pub struct AudioAnalyzer {
     priv mid_env: f32 = 0.0
     priv high_env: f32 = 0.0
     priv energy_env: f32 = 0.0
-    priv bass_avg: f32 = 0.25
-    priv mid_avg: f32 = 0.20
-    priv high_avg: f32 = 0.16
+    priv last_low: f32 = 0.0
+    priv last_mid: f32 = 0.0
+    priv last_top: f32 = 0.0
     priv kick_env: f32 = 0.0
     priv snare_env: f32 = 0.0
     priv hat_env: f32 = 0.0
     priv kick_cooldown: f32 = 0.0
     priv snare_cooldown: f32 = 0.0
+    priv hat_cooldown: f32 = 0.0
     priv silence_sec: f32 = 3.0
     priv live_blend: f32 = 0.0
     priv synth_time: f32 = 0.0
     priv last_beat_idx: u64 = 0u64
-    priv bpm: f32 = 128.0
-    priv last_kick_time: f32 = 0.0
-    priv elapsed: f32 = 0.0
+    priv initialized: bool = false
+    priv rhythm: LiveClock = LiveClock {}
+    priv roll: SnareRoll = SnareRoll {}
     priv level_env: f32 = 0.0
 }
 
@@ -78,6 +116,146 @@ pub fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
 @budget(max_heap_allocs: 0)
 priv fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * clamp_f32(t, 0.0, 1.0)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn track_roll(mut r: SnareRoll, live: VjAudioFrame, active: bool, dt: f32) -> f32 {
+    // Compare adjacent FFTs and the last ~80 ms of spectral balance.
+    // Together these distinguish a sustained note plus a hat from a clap.
+    let delta: [f32; 8] = [0.0; 8]
+    for i in 2..8u64 {
+        let band = if active { live.bands[i] } else { 0.0 }
+        delta[i] = band - r.last[i]
+        r.last[i] = band
+        r.texture[i] = lerp_f32(r.texture[i], band, 12.0 * dt)
+    }
+    // A clap need not have a pitched drum body. Require a broad upper-mid
+    // attack across the body of the sound, excluding isolated hat energy.
+    let crack = r.last[5] + r.last[6]
+    let broad = r.last[6] > 0.18 * r.last[7] && r.last[5] > 0.27 * r.last[4]
+        && r.texture[6] > 0.33 * r.texture[5] && r.texture[7] > 0.12 * r.texture[6]
+        && r.texture[5] > 0.45 * r.texture[4]
+        && r.texture[5] + r.texture[6] > 0.54 * (r.texture[3] + r.texture[4] + 0.13 * r.texture[2])
+    let flux = 0.5 * (delta[5] + delta[6]) + 0.20 * delta[4]
+    let snap = flux > 0.002 + 0.02 * crack && delta[5] > 0.001 && (delta[4] > 0.001 || delta[3] > 0.001)
+    if r.chain >= 3u32 && r.age < 0.14 {
+        // The next hit can emerge in the mids while the previous tail rings.
+        let body = 0.30 * (delta[3] + delta[4])
+        if body > flux { flux = body }
+        snap = flux > 0.002 + 0.015 * crack
+    }
+    let rise: f32 = if snap && broad { flux } else { 0.0 }
+
+    // A quieter snare under a melody can still be confirmed one FFT later
+    // by the noisy tail following a short low-mid impact.
+    let tail = r.last[2] > 0.60 * r.last[5] && r.last[6] > 0.24 * r.last[7]
+        && r.last[6] > 0.45 * r.last[5] && r.last[7] > 0.78 * r.last[6] && r.last[7] > 0.85 * r.last[5]
+    if tail && r.candidate > rise { rise = r.candidate }
+    let thump = delta[2] > 0.004 + 0.07 * r.last[2]
+    r.candidate = if thump && delta[5] > 0.0015 + 0.07 * r.last[5] && delta[6] > 0.0018 { delta[5] } else { 0.0 }
+    r.age = clamp_f32(r.age + dt, 0.0, 1.0)
+    let hit: f32 = 0.0
+    // Count a run of at least three attacks. The 38 ms guard rejects the
+    // second FFT window of one hit but admits 32nds at 140 BPM at 60 Hz.
+    if rise > 0.0 && r.age >= 0.038 {
+        if r.age > 0.345 {
+            r.chain = 0u32
+            r.cadence = 0.0
+        }
+        // A regular subdivision survives roughly a frame of sampling jitter.
+        // Keep some evidence through a tempo doubling, but let an uneven
+        // pattern lose it before short fills can trigger the full effect.
+        if r.chain > 0u32 {
+            let slack = if r.age > 0.14 { 0.16 * r.age } else { 0.022 }
+            let regular = r.age < r.spacing + slack && r.age > r.spacing - slack
+            let change = if regular { clamp_f32(r.age, 0.10, 0.20) } else { -0.20 }
+            r.cadence = clamp_f32(r.cadence + change, 0.0, 0.85)
+        }
+        if r.chain < 3u32 { r.chain += 1u32 }
+        if r.chain == 3u32 {
+            // Average two gaps to avoid treating an isolated flam as a roll.
+            let density = clamp_f32(0.07 + 0.12 / (r.age + r.spacing), 0.0, 1.0)
+            let confidence = clamp_f32((r.cadence - 0.22) * 2.8, 0.0, 1.0)
+            hit = clamp_f32(0.34 + rise * 7.0 + clamp_f32(crack * 0.46, 0.0, 0.24), 0.0, 1.0)
+            r.target = lerp_f32(0.18, density, confidence) * hit
+            hit *= 0.18 + 0.82 * confidence
+            r.hold = clamp_f32(r.age * 1.35, 0.105, 0.35)
+        }
+        r.spacing = r.age
+        r.age = 0.0
+    }
+    if r.age > r.hold { r.target = 0.0 }
+    r.amount = lerp_f32(r.amount, r.target, dt * (if r.target > r.amount { 6.2 } else if r.target == 0.0 { 8.0 } else { 5.0 }))
+    if r.target == 0.0 && r.amount < 0.001 { r.amount = 0.0 }
+    // Adapt to an unchanging groove. A faster or stronger run rises above
+    // that floor. A pause lets the next roll start from a fresh baseline.
+    let decay = if !active { 6.0 } else if r.age > 0.99 { 1.0 } else { 0.25 }
+    r.peak *= 1.0 - decay * dt
+    if r.amount > r.peak { r.peak = r.amount }
+    let rate = if r.peak > r.floor { 0.41 } else if r.age > 0.60 { 3.0 } else { 0.05 }
+    r.floor = lerp_f32(r.floor, r.peak, dt * rate)
+    // Sustained midrange noise with a falling high end lets a real snare
+    // hold through a long build. A bass note with hats or a bright shaker
+    // still adapts to the groove. Smooth this choice across many FFTs.
+    let drum = r.texture[5] > 0.76 * r.texture[4] && r.texture[6] < 1.5 * r.texture[5]
+        && r.texture[7] < 1.15 * r.texture[6]
+        && r.texture[5] + r.texture[6] > 0.35 * (r.texture[2] + r.texture[3] + r.texture[4])
+    r.drum_mix = lerp_f32(r.drum_mix, if drum { 1.0 } else { 0.0 }, 2.1 * dt)
+    let sustain = lerp_f32(0.02, 1.0, 4.0 * (r.drum_mix - 0.56))
+    r.tension = clamp_f32(3.6 * (r.amount - r.floor), sustain * r.amount, r.amount)
+    hit * clamp_f32(r.tension / (r.amount + 0.0001), 0.0, 1.0)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn advance_live_clock(mut c: LiveClock, onset: bool, strength: f32, dt: f32) {
+    // Pull the oscillator toward an observed attack without jumping backward.
+    let tick = dt / c.period
+    let slew = clamp_f32(c.correction * dt * 8.0, -0.38 * tick, 0.38 * tick)
+    c.correction -= slew
+    c.phase += tick + slew
+    c.phase -= std.f32.floor(c.phase)
+    c.since_hit = clamp_f32(c.since_hit + dt, 0.0, 3.0)
+    let gap = c.since_hit
+    // Offbeat bass may still kick the scene. Only plausible accents steer tempo.
+    let early = gap < 0.32 || (c.confidence >= 0.38 && gap < 0.70 * c.period)
+    let weak = gap < c.period * 0.87 && strength < c.anchor * 0.60
+    if onset && !early && !weak {
+        if gap > 2.8 || c.confidence == 0.0 {
+            c.confidence = 0.10
+            c.candidate = 0.0
+        } else if gap <= 0.82 && c.confidence <= 0.11 {
+            c.period = gap
+            c.confidence = 0.40
+        } else {
+            let count = clamp_f32(std.f32.floor(gap / c.period + 0.5), 1.0, 3.0)
+            let interval = gap / count
+            let ratio = interval / c.period
+            if interval >= 0.32 && interval <= 0.82 && ratio >= 0.91 && ratio <= 1.09 {
+                // Fold missing pulses into one interval. Never emit a synthetic hit.
+                c.period = lerp_f32(c.period, interval, 0.21)
+                c.confidence = clamp_f32(c.confidence + (if count == 1.0 { 0.24 } else { 0.06 }), 0.0, 1.0)
+                c.candidate = 0.0
+            } else if gap <= 0.82 && gap > 0.91 * c.candidate && gap < 1.09 * c.candidate {
+                // Two consecutive intervals at a new pace confirm a tempo change.
+                c.period = (gap + c.candidate) * 0.5
+                c.confidence = 0.46
+                c.candidate = 0.0
+                c.locked = false
+            } else {
+                c.candidate = gap
+                c.confidence = clamp_f32(c.confidence - 0.28, 0.10, 1.0)
+            }
+        }
+        c.correction = std.f32.floor(c.phase + 0.5) - c.phase
+        c.anchor = strength
+        c.since_hit = 0.0
+    } else if gap > c.period * 1.35 {
+        c.confidence = clamp_f32(c.confidence - 0.42 * tick, 0.0, 1.0)
+    }
+    if c.confidence >= 0.70 { c.locked = true }
+    if c.confidence < 0.32 { c.locked = false }
+    let target = if c.locked { c.confidence } else { 0.0 }
+    c.prediction = lerp_f32(c.prediction, target, dt * 5.0)
 }
 
 @budget(max_heap_allocs: 0)
@@ -145,14 +323,16 @@ priv fn synth_club_bands(t: f32, bpm: f32, mut out: [f32; 8]) -> (f32, f32, bool
 @budget(max_heap_allocs: 0)
 pub fn AudioAnalyzer.step(mut a: AudioAnalyzer, live: VjAudioFrame, dt_raw: f32) -> AudioMetrics {
     let dt = clamp_f32(dt_raw, 0.001, 0.05)
-    a.elapsed += dt
-    a.synth_time += dt
+    let clock_dt = clamp_f32(dt_raw, 0.001, 0.1)
+    a.synth_time += clock_dt
+    if a.synth_time >= 30.0 { a.synth_time -= 30.0 } // 64 beats at 128 BPM
     if a.kick_cooldown > 0.0 {
         a.kick_cooldown = clamp_f32(a.kick_cooldown - dt, 0.0, 1.0)
     }
     if a.snare_cooldown > 0.0 {
         a.snare_cooldown = clamp_f32(a.snare_cooldown - dt, 0.0, 1.0)
     }
+    a.hat_cooldown = clamp_f32(a.hat_cooldown - dt, 0.0, 1.0)
 
     // Detect real signal from System Audio Tap or Mic across all 8 bands (low threshold so quiet intros stay LIVE).
     let live_energy = (live.bands[0] + live.bands[1] + live.bands[2] + live.bands[3]
@@ -171,23 +351,29 @@ pub fn AudioAnalyzer.step(mut a: AudioAnalyzer, live: VjAudioFrame, dt_raw: f32)
         .Auto => if a.silence_sec < 6.5 { 1.0 } else { 0.0 }
     }
     let blend_rate = if target_live > a.live_blend { dt * 10.0 } else { dt * 1.6 }
+    if !a.initialized {
+        if a.mode == .LiveOnly || has_live_signal { a.live_blend = target_live }
+        a.initialized = true
+    }
     a.live_blend = lerp_f32(a.live_blend, target_live, blend_rate)
 
     let synth_bands: [f32; 8] = [0.0; 8]
-    let (synth_phase, synth_buildup, synth_drop, _riser) = synth_club_bands(a.synth_time, a.bpm, mut synth_bands)
+    let (synth_phase, synth_buildup, synth_drop, _riser) = synth_club_bands(a.synth_time, 128.0, mut synth_bands)
 
-    let attack = clamp_f32(dt * 26.0, 0.0, 1.0)
-    let release = clamp_f32(dt * 7.5, 0.0, 1.0)
+    // Depth breathes, forms bend more slowly than sparks and fine highlights.
+    let attack: [f32; 8] = [9.0, 19.0, 14.0, 12.0, 10.0, 24.0, 38.0, 48.0]
+    let release: [f32; 8] = [5.5, 8.0, 7.0, 6.5, 6.0, 10.0, 15.0, 19.0]
+    let levels: [f32; 8] = [0.0; 8]
     for i in 0..8u64 {
         let admitted_band = if has_live_signal { live.bands[i] } else { 0.0 }
         let raw = lerp_f32(synth_bands[i], admitted_band, a.live_blend)
-        let rate = if raw > a.bands[i] { attack } else { release }
-        a.bands[i] = lerp_f32(a.bands[i], raw, rate)
+        levels[i] = raw
+        let rate = if raw > a.bands[i] { attack[i] } else { release[i] }
+        a.bands[i] = lerp_f32(a.bands[i], raw, dt * rate)
     }
 
     let raw_bass = a.bands[0] * 0.65 + a.bands[1] * 0.45
     let raw_mid = (a.bands[2] + a.bands[3] + a.bands[4]) / 3.0
-    let raw_snare = a.bands[3] * 0.45 + a.bands[4] * 0.40 + a.bands[5] * 0.25
     let raw_high = a.bands[5] * 0.30 + a.bands[6] * 0.40 + a.bands[7] * 0.40
     let raw_energy = raw_bass * 0.50 + raw_mid * 0.28 + raw_high * 0.22
 
@@ -213,58 +399,47 @@ pub fn AudioAnalyzer.step(mut a: AudioAnalyzer, live: VjAudioFrame, dt_raw: f32)
     }
     a.level_env = lerp_f32(a.level_env, meter_raw, if meter_raw > a.level_env { dt * 24.0 } else { dt * 6.0 })
 
-    // Tight adaptive baselines for kick, snare/clap, and hi-hat/percussion flux
-    a.bass_avg = lerp_f32(a.bass_avg, raw_bass, dt * 3.2)
-    a.mid_avg = lerp_f32(a.mid_avg, raw_snare, dt * 3.6)
-    a.high_avg = lerp_f32(a.high_avg, raw_high, dt * 4.2)
-
-    let bass_flux = raw_bass - a.bass_avg * 1.08
-    let snare_flux = raw_snare - a.mid_avg * 1.10
-    let hat_flux = raw_high - a.high_avg * 1.10
-
-    let beat_trigger = false
-    if bass_flux > 0.075 && raw_bass > 0.16 && a.kick_cooldown <= 0.0 {
-        let strength = clamp_f32(0.55 + bass_flux * 2.2, 0.55, 1.0)
-        if strength > a.kick_env { a.kick_env = strength }
+    // Attack cues use positive flux before smoothing. A level that stays high
+    // has no fresh edge, even when its refractory period has elapsed.
+    let low = levels[0] * 0.65 + levels[1] * 0.45
+    let mid = levels[3] * 0.45 + levels[4] * 0.40 + levels[5] * 0.25
+    let top = levels[5] * 0.22 + levels[6] * 0.40 + levels[7] * 0.45
+    let rise = low - a.last_low
+    let snap = mid - a.last_mid
+    let tick = top - a.last_top
+    a.last_low = low
+    a.last_mid = mid
+    a.last_top = top
+    let beat_trigger = rise > 0.024 + 0.09 * low && low > 0.065 && a.kick_cooldown <= 0.0
+    if beat_trigger {
+        a.kick_env = clamp_f32(0.22 + rise * 1.95, 0.0, 1.0)
         a.kick_cooldown = 0.15
-        beat_trigger = true
-
-        if a.live_blend > 0.5 && a.last_kick_time > 0.0 {
-            let delta = a.elapsed - a.last_kick_time
-            if delta >= 0.34 && delta <= 0.72 {
-                let est = 60.0 / delta
-                a.bpm = lerp_f32(a.bpm, est, 0.12)
-            }
-        }
-        a.last_kick_time = a.elapsed
     } else {
         a.kick_env = clamp_f32(a.kick_env - dt * 7.2, 0.0, 1.0)
     }
-
-    // Snare / clap / rimshot transient (fast 0.11s cooldown catches rapid snare rolls!)
-    if snare_flux > 0.065 && raw_snare > 0.14 && a.snare_cooldown <= 0.0 {
-        let s_str = clamp_f32(0.50 + snare_flux * 2.4, 0.50, 1.0)
-        if s_str > a.snare_env { a.snare_env = s_str }
+    if snap > 0.036 + 0.11 * mid && a.snare_cooldown <= 0.0 {
+        a.snare_env = clamp_f32(0.18 + snap * 2.3, 0.0, 1.0)
         a.snare_cooldown = 0.11
     } else {
         a.snare_env = clamp_f32(a.snare_env - dt * 9.0, 0.0, 1.0)
     }
-
-    // Hi-hat / cymbal / shaker transient (ultra-crisp 75ms sparkle)
-    if hat_flux > 0.05 && raw_high > 0.10 {
-        let h_str = clamp_f32(0.45 + hat_flux * 2.8, 0.45, 1.0)
-        if h_str > a.hat_env { a.hat_env = h_str }
+    if tick > 0.014 + 0.09 * top && a.hat_cooldown <= 0.0 {
+        a.hat_env = clamp_f32(0.16 + tick * 2.8, 0.0, 1.0)
+        a.hat_cooldown = 0.055
     } else {
         a.hat_env = clamp_f32(a.hat_env - dt * 13.5, 0.0, 1.0)
     }
 
     let using_synth = a.live_blend < 0.5
-    let beat_idx = std.f32.floor(a.synth_time * (a.bpm / 60.0)).to_u64()
+    let roll_hit = track_roll(mut a.roll, live, has_live_signal && !using_synth, clock_dt)
+    let live_kick = beat_trigger && has_live_signal && !using_synth
+    advance_live_clock(mut a.rhythm, live_kick, low, clock_dt)
+    let beat_idx = std.f32.floor(a.synth_time * (128.0 / 60.0)).to_u64()
     let synth_beat_edge = using_synth && (beat_idx != a.last_beat_idx)
     a.last_beat_idx = beat_idx
-
-    let final_beat = beat_trigger || synth_beat_edge
-    let drop_now = (using_synth && synth_drop) || (!using_synth && beat_trigger && raw_bass > 0.85 && raw_energy > 0.65)
+    let final_beat = live_kick || synth_beat_edge
+    let full_hit = low > 0.85 && (low * 0.5 + mid * 0.28 + top * 0.22) > 0.65
+    let drop_now = (using_synth && synth_drop) || (live_kick && full_hit)
 
     // Classify exact HUD source status
     let audio_mode_id: u32 = match a.mode {
@@ -285,17 +460,20 @@ pub fn AudioAnalyzer.step(mut a: AudioAnalyzer, live: VjAudioFrame, dt_raw: f32)
     AudioMetrics {
         bass: clamp_f32(a.bass_env, 0.0, 1.5)
         mid: clamp_f32(a.mid_env, 0.0, 1.5)
-        high: clamp_f32(a.high_env * 0.55 + a.hat_env * 0.85, 0.0, 1.5)
+        high: a.hat_env
         energy: clamp_f32(a.energy_env, 0.0, 1.5)
         kick: clamp_f32(a.kick_env, 0.0, 1.0)
         snare: clamp_f32(a.snare_env, 0.0, 1.0)
-        buildup: if using_synth { synth_buildup } else { clamp_f32(a.high_env - a.bass_env, 0.0, 1.0) }
-        beat_phase: synth_phase
+        buildup: if using_synth { synth_buildup } else { a.roll.tension }
+        treble_lift: if using_synth { synth_buildup } else { clamp_f32(a.high_env - a.bass_env, 0.0, 1.0) }
+        roll_hit
+        beat_phase: if using_synth { synth_phase } else { a.rhythm.phase }
+        prediction: if using_synth { 1.0 } else { a.rhythm.prediction }
         beat_trigger: final_beat
         drop_trigger: drop_now
         audio_source
         audio_mode_id
         input_level: clamp_f32(a.level_env, 0.0, 1.0)
-        bpm_x10: (a.bpm * 10.0).to_u32()
+        bpm_x10: if using_synth { 1280u32 } else if a.rhythm.locked { (600.0 / a.rhythm.period + 0.5).to_u32() } else { 0u32 }
     }
 }
