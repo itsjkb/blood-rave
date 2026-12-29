@@ -41,7 +41,7 @@ In `package.blood`:
 ```blood
 Package {
     name: "bloodrave"
-    version: "2.2.0"
+    version: "2.3.0"
     entry: "bloodrave.main"
     ffi: .Some { value: Ffi {
         symbols: ["vj_*"]
@@ -116,7 +116,9 @@ pub fn main() -> u8 {
 
 - **`bloodrave/` (Blood Rave VJ instrument)** — Blood audio/autopilot engine + native Metal renderer + CoreAudio system audio tap + GameController:
   - `bloodrave/audio.blood` — Live system audio / mic + 128 BPM synth fallback + 3-band percussion detector (`@budget(max_heap_allocs: 0)`).
-  - `bloodrave/autopilot.blood` — Auto-VJ, 12 worlds, 8 palettes, 4 moods, 9 energy stops, and **all pad gesture mapping** (`apply_gamepad_input`).
+  - `bloodrave/autopilot.blood` — Auto-VJ, 12 worlds, 8 palettes, 4 moods, 9 energy stops, performance controls and drop envelopes.
+  - `bloodrave/tactile.blood` routes center buttons, D-pad shortcuts and voice envelopes. The gamepad captures edges in `native/vj_gamepad.m` and uses CoreHaptics when supported.
+  - `bloodrave/practice.blood` — Lesson navigation and gesture recognition. `assist.blood` schedules suggestions, `sticks.blood` handles camera motion and `trigger.blood` handles pressure. `native/vj_guidance.h` draws the local cues in AppKit. The 76-byte `VjCue` stays separate from the 416-byte `VjFrame`.
   - `bloodrave/main.blood` — `VjNative` FFI loop + unit tests.
   - `bloodrave/native/vj_abi.h` — Shared `VjInput` / `VjFrame` layout. Keep C, Blood and Metal in step.
   - `bloodrave/native/vj_audio.m` — CoreAudio process tap + `AudioQueue` fallback + `vDSP` FFT.
@@ -141,20 +143,30 @@ Full tables, setup and troubleshooting: [`README.md`](README.md).
 |---|---|---|
 | Left stick | Steer | Mouse move |
 | Right stick X / Y | Spin / zoom | — |
-| `LT` / `RT` | Dim / bloom + particles | `B` latches blackout |
-| `A` | Tap for a drop or hold up to four beats and release | `Space`, stage click |
-| Guide | Instant drop | — |
-| `B` | Palette | `P` |
-| `X` tap | Color spread | `C` |
-| `Y` | Resume Auto | `0` |
-| `LB` / `RB` (both = 1.00×) | Energy down / up | Scroll (continuous) |
-| D-pad L / R / U / D | Mirror / kaleido / tile / warp | `X` / `K` / `T` / `W` |
-| `L3` / `R3` | Recenter / neon edges | — / `N` |
-| Menu | Clear FX | `Z` |
-| View or `L3`+`X` | Particle pulse | — |
-| Share or `L3`+`B` | Invert once | — |
-| Hold `X` + `LB` / `RB` | Previous / next world | `←` / `→` |
-| Hold `X` + D-pad U / L / R / D | Jungle / Lounge / Club / Industrial | `Shift+1` / `2` / `3` / `4` |
+| LT / RT | Contract and dim / expand and accelerate | B latches blackout |
+| A | Compress and drop on release | Space or stage click |
+| B | Pulse the surface | D |
+| X | Shed pearly trails. Hold to sustain or tap again to layer. X also lights Jelly’s bell and tendrils, Tunnel’s ribs and Laser’s drifting particles. | S |
+| Y | Sweep color temporarily | A |
+| LB / RB | Energy down / up, both reset to 1.00× | Scroll |
+| D-pad left / right | Previous / next world | ← / → |
+| D-pad up / down | Next / previous mood | Shift+1 through Shift+4 select directly |
+| View + up / down | Next / previous palette | P advances |
+| View + left / right | Previous / next spread | C advances |
+| Menu + left / right / up / down | Mirror / kaleido / tile / warp | X / K / T / W |
+| L3 / R3 | Recenter / neon edges | — / N |
+| Tap View / Menu | Resume Auto / clear FX | 0 / Z |
+| Hold View / Menu | Controls / settings | H for operator panel / O for settings |
+| Share / Guide | Invert once / instant drop | Settings / Space |
+| Settings → Learn the gestures | Learn or replay | G |
+| Settings → Performance Assist | Off → Pulse → Guided → Conductor → Off | J |
+| In practice, D-pad L / R and Menu | Repeat / skip and exit | `←` / `→` and `G` or `Esc` |
 | — | Panel / record / fullscreen / audio mode | `H` / `R` / `F` / `M` |
 
-Energy stops: `0.40 0.55 0.70 0.85 1.00 1.20 1.45 1.80 2.20`. Hold a modifier **before** the chorded button.
+Energy stops: `0.40 0.55 0.70 0.85 1.00 1.20 1.45 1.80 2.20`. Hold View or Menu first. A shortcut still works after its card opens at 450 ms. Release Menu before navigating settings with up/down and A. Tap Menu to close. Settings includes Invert once, the optional diamond and vibration. X modifier and both L3 chords are retired.
+
+Release on a steady beat for a forward hit, halfway for a sweep. One hit per beat stays strong. Leave four beats or hold a full charge after rapid taps. Squeeze LT past halfway during the hold and ease it open on release for Reveal. Hold RT through release for Overdrive. Tap Y during a charge for a temporary Color Burst (keyboard A during a Space or pointer hold). Use View + up/down or P to keep a palette change. The three gestures can overlap.
+
+In practice, choose D-pad up or M when the synth is offered. Return plays the trigger demos on keyboard. At the end, A or Return accepts Guided and right plays freely. The H panel also offers Learn and the assist selector.
+
+Practice names your last action above the next instruction. In Guided and Conductor, watch the marker on the beat strip. Early input lands to the left of the line and late input to the right. Tap A on release and B, X or Y on press. Start holds on the line and end at the diamond. Release A before RT. With X or Y, release both together.

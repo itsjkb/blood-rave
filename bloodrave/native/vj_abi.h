@@ -6,6 +6,12 @@
 #include <stddef.h>
 #endif
 
+// The X tail shares the particle allocation, compute dispatch and HDR pass.
+// Keep the original seeds and their normalization independent of this pool.
+#define VJ_PARTICLE_COUNT 16384u
+#define VJ_SHED_COUNT 1024u
+#define VJ_TOTAL_PARTICLES (VJ_PARTICLE_COUNT + VJ_SHED_COUNT)
+
 // VjInput controller button bitmask (held / pressed / released)
 #define VJ_BTN_A           (1u << 0)
 #define VJ_BTN_B           (1u << 1)
@@ -32,6 +38,18 @@
 #define VJ_SPACE_UP        (1u << 17)
 #define VJ_STAGE_UP        (1u << 18)
 #define VJ_DROP_CANCEL     (1u << 19)
+#define VJ_LEARN (1u << 20)
+#define VJ_ASSIST (1u << 21)
+#define VJ_PREVIOUS (1u << 22)
+#define VJ_NEXT (1u << 23)
+#define VJ_ACCEPT (1u << 24)
+#define VJ_LEAVE (1u << 25)
+#define VJ_CAPTURING (1u << 26)
+#define VJ_INVITED (1u << 27)
+#define VJ_SETTINGS (1u << 29)
+#define VJ_PREV_ROW (1u << 30)
+#define VJ_NEXT_ROW (1u << 31)
+#define VJ_PRACTICE_SYNTH (1u << 28)
 
 // VjInput.mood_request values (Shift+1..4)
 #define VJ_MOOD_NONE       0u
@@ -84,6 +102,8 @@ typedef struct VjInput {
     uint32_t connected;
     // Keyboard mood selection: 0 = none, 1..4 = Jungle/Lounge/Club/Industrial (Shift+1..4)
     uint32_t mood_request;
+    uint32_t key_faces; // D/S/A down bits 1..3, held shifted by four
+    uint32_t modifiers; // D-pad pressed while View held (8..11), Menu (12..15), observed (16..19)
 } VjInput;
 
 typedef struct VjFrame {
@@ -155,9 +175,83 @@ typedef struct VjFrame {
     float invert_pulse;    // 0.0..1.0
     // Blended mood weights: [Jungle, Lounge, Club, Industrial], each 0..1, sum 1
     float mood_weights[4];
+    float drop_direction; // +1 forward, -1 lateral, 0 free
+    float drop_reveal;    // deepest LT above half during a hold
+    float drop_overdrive; // RT at release
+    float drop_age;       // seconds from impact
+    float drop_scale;     // 0.60..1.00, already applied to drop_flash
+    uint32_t burst_palette; // 1..8 selects the wave color, zero disables
+    float squeeze, surface, coat, surface_age, scatter_age, coat_age;
+    // Pressure and transients. RT position remains bloom_gain minus one.
+    float gravity, rebound, pump, clock_sec;
 } VjFrame;
 
+// Both scene variants share resources and uniforms. Include the release
+// tails so returning the triggers to rest cannot cut a strike short.
+static inline int vj_pressure_active(const VjFrame *frame) {
+    return frame->gravity > 0.f || frame->bloom_gain > 1.f || frame->pump > 0.f || frame->rebound != 0.f;
+}
+
+// CPU-only. Never bound to a Metal encoder or passed to the recorder.
+// VjCue.confirmed holds the completed practice step (1..9), or one of the
+// following messages from practice.blood. Zero leaves the status row clear.
+enum {
+    VJ_FREE_RELEASE = 10,
+    VJ_DEMO_REVEAL = 11,
+    VJ_DEMO_BOOST = 12,
+    VJ_TRY_TAP = 13,
+    VJ_TRY_HOLD = 14,
+    VJ_TRY_EARLIER = 15,
+    VJ_TRY_LATER = 16,
+    VJ_TRY_PAIR = 17,
+    VJ_TRY_REST = 18,
+    VJ_TRY_LT = 19,
+    VJ_TRY_OPEN = 20,
+    VJ_TRY_RT = 21,
+    VJ_TRY_COLOR = 22,
+    VJ_TRY_BEAT = 23,
+    VJ_TRY_HALF = 24,
+    VJ_TRY_DEMO = 25,
+    VJ_FIRST_TAP = 26,
+    VJ_HEARD_TAP = 27,
+    VJ_HEARD_HOLD = 28,
+    VJ_HEARD_RELEASE = 29,
+    VJ_HEARD_BOOST = 30,
+    VJ_NEED_RT = 31,
+    VJ_NEED_HOLD = 32,
+    VJ_NEED_TAP = 33,
+    VJ_LET_GO = 34,
+    VJ_HEARD_DIM = 35, VJ_NEED_DIM = 36, VJ_NEED_CENTER = 37,
+    VJ_HEARD_CENTER = 38, VJ_HEARD_MOVE = 39, VJ_OPEN_LT = 40, VJ_EASE_LT = 41, VJ_OPENING_LT = 42,
+};
+enum {
+    VJ_DIM_HELD = 256, VJ_CHARGE_READY = 512, VJ_CUE_EARLY = 1024,
+    VJ_CUE_LATE = 2048, VJ_OPEN_DIMMER = 4096, VJ_ON_TARGET = 4096, VJ_FOLLOW_BAR = 8192
+};
+// Additional CPU-only fields in marks, packed above the original 14.
+#define VJ_PANEL(c) (((c).marks >> 14) & 3u)
+#define VJ_ROW(c) (((c).marks >> 16) & 7u)
+#define VJ_DIAMOND (1u << 19)
+#define VJ_VIBRATE (1u << 20)
+#define VJ_STRIKES(c) (((c).marks >> 21) & 15u)
+#define VJ_HELD(c) (((c).marks >> 25) & 15u)
+#define VJ_PAD_STRIKE (1u << 29)
+#define VJ_CANCELLED (1u << 30)
+#define VJ_DARK (1u << 31)
+typedef struct VjCue {
+    uint32_t lesson, mode, pad, marks;
+    float progress, phase, strength, invite; // progress is charge in lessons, signed input offset (s) in assist.
+    uint32_t confirmed;
+    float demo, toast;
+    uint32_t action;
+    float beats, duration, trigger, period;
+    uint32_t face; // BTN_A/B/X/Y bit. Zero for solo direction cues.
+    float amount, aim; // Observed pressure or directed axis, visual target.
+} VjCue;
+
 #if !defined(__METAL_VERSION__)
+_Static_assert(sizeof(VjCue) == 76 && offsetof(VjCue, face) == 64 && offsetof(VjCue, aim) == 72 && offsetof(VjCue, progress) == 16 &&
+               offsetof(VjCue, confirmed) == 32 && offsetof(VjCue, beats) == 48, "VjCue layout mismatch");
 _Static_assert(sizeof(VjAudioFrame) == 48, "VjAudioFrame size mismatch");
 
 _Static_assert(offsetof(VjInput, flags) == 60, "VjInput.flags offset mismatch");
@@ -172,7 +266,7 @@ _Static_assert(offsetof(VjInput, pressed) == 92, "VjInput.pressed offset mismatc
 _Static_assert(offsetof(VjInput, released) == 96, "VjInput.released offset mismatch");
 _Static_assert(offsetof(VjInput, connected) == 100, "VjInput.connected offset mismatch");
 _Static_assert(offsetof(VjInput, mood_request) == 104, "VjInput.mood_request offset mismatch");
-_Static_assert(sizeof(VjInput) == 108, "VjInput size mismatch");
+_Static_assert(sizeof(VjInput) == 116 && offsetof(VjInput, key_faces) == 108 && offsetof(VjInput, modifiers) == 112, "VjInput size mismatch");
 
 _Static_assert(offsetof(VjFrame, cam_roll) == 84, "VjFrame.cam_roll offset mismatch");
 _Static_assert(offsetof(VjFrame, blackout) == 108, "VjFrame.blackout offset mismatch");
@@ -183,7 +277,13 @@ _Static_assert(offsetof(VjFrame, bloom_gain) == 324, "VjFrame.bloom_gain offset 
 _Static_assert(offsetof(VjFrame, particle_accent) == 328, "VjFrame.particle_accent offset mismatch");
 _Static_assert(offsetof(VjFrame, invert_pulse) == 332, "VjFrame.invert_pulse offset mismatch");
 _Static_assert(offsetof(VjFrame, mood_weights) == 336, "VjFrame.mood_weights offset mismatch");
-_Static_assert(sizeof(VjFrame) == 352, "VjFrame size mismatch");
+_Static_assert(offsetof(VjFrame, drop_direction) == 352, "VjFrame.drop_direction offset mismatch");
+_Static_assert(offsetof(VjFrame, drop_reveal) == 356, "VjFrame.drop_reveal offset mismatch");
+_Static_assert(offsetof(VjFrame, drop_overdrive) == 360, "VjFrame.drop_overdrive offset mismatch");
+_Static_assert(offsetof(VjFrame, drop_age) == 364, "VjFrame.drop_age offset mismatch");
+_Static_assert(offsetof(VjFrame, drop_scale) == 368, "VjFrame.drop_scale offset mismatch");
+_Static_assert(offsetof(VjFrame, burst_palette) == 372, "VjFrame.burst_palette offset mismatch");
+_Static_assert(sizeof(VjFrame) == 416 && offsetof(VjFrame, gravity) == 400 && offsetof(VjFrame, clock_sec) == 412 && offsetof(VjFrame, squeeze) == 376 && offsetof(VjFrame, coat_age) == 396, "VjFrame size mismatch");
 #endif
 
 typedef void (*VjAudioRecordCallback)(const float *mono_samples, uint32_t count, double sample_rate);
@@ -197,6 +297,7 @@ void vj_audio_stop(void);
 
 int32_t vj_open_window(uint32_t w, uint32_t h, uint32_t fullscreen);
 int32_t vj_poll_events(VjInput *out);
+void vj_present_cue(const VjCue *cue);
 int32_t vj_render_frame(const VjFrame *frame);
 void vj_close_window(void);
 
@@ -220,6 +321,7 @@ uint64_t vj_rec_get_outcome(int32_t *out_state, char *out_name, uint32_t name_ca
 
 // Internal native Bluetooth gamepad hooks (GameController.framework)
 void vj_gamepad_start(void);
+void vj_gamepad_feedback(uint32_t strikes, int enabled);
 void vj_gamepad_poll(VjInput *io_input, char *out_name, uint32_t name_cap);
 void vj_gamepad_stop(void);
 

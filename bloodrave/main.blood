@@ -7,6 +7,7 @@ pub extern service VjNative {
     fn audio_stop() = "vj_audio_stop"
     fn open_window(w: u32, h: u32, fullscreen: u32) -> i32 = "vj_open_window"
     fn poll_events(mut out: VjInput) -> i32 = "vj_poll_events"
+    fn present_cue(cue: VjCue) = "vj_present_cue"
     fn render_frame(frame: VjFrame) -> i32 = "vj_render_frame"
     fn close_window() = "vj_close_window"
 }
@@ -40,6 +41,7 @@ priv fn run_vj_loop() -> u8 needs { VjNative, std.sys.Stdio } fails { std.sys.Io
         vj.apply_input(inp, mut analyzer)
         let metrics = analyzer.step(live_audio, inp.dt_sec)
         let frame = vj.step(metrics, analyzer.bands, inp.dt_sec, inp.width, inp.height, inp.fps)
+        VjNative.present_cue(vj.practice.cue)
         let _ = VjNative.render_frame(frame)
     }
 
@@ -116,7 +118,7 @@ test "drop taps compress on press and distinguish 179 ms from 180 ms" {
         assert drop_tick(mut vj, m, 0.016667).drop_flash < hit.drop_flash
         // A complete second tap arrives between polls.
         vj.apply_input(VjInput { flags: down | up }, mut a)
-        assert drop_tick(mut vj, m, 0.016667).drop_flash == 1.0
+        assert approx(drop_tick(mut vj, m, 0.016667).drop_flash, 0.88853, 0.001)
         assert vj.drop_sources == 0u32
     }
 }
@@ -186,7 +188,7 @@ test "drop masks multi-frame automatic edges during a hold and release but allow
     assert step_n(mut vj, off, 1u64).drop_flash == 1.0
     let _ = step_n(mut vj, off, 6u64)
     vj.apply_input(VjInput { connected: 1u32, flags: held, pressed: BTN_GUIDE }, mut a)
-    assert step_n(mut vj, off, 1u64).drop_flash == 1.0
+    assert approx(step_n(mut vj, off, 1u64).drop_flash, 0.90987, 0.001)
     let _ = step_n(mut vj, off, 120u64)
     vj.apply_input(VjInput { connected: 1u32, flags: 1u32 << DROP_UP_SHIFT }, mut a)
     assert approx(step_n(mut vj, on, 1u64).drop_flash, 1.6, 0.001)
@@ -221,7 +223,7 @@ test "drop plays one next-beat echo, retriggers cleanly and settles without chan
     assert echo.drop_flash > before.drop_flash && echo.drop_flash < first.drop_flash
     assert step_n(mut vj, beat, 1u64).drop_flash < echo.drop_flash
     vj.apply_input(VjInput { drop_trigger: 1u32 }, mut a)
-    assert step_n(mut vj, m, 1u64).drop_flash == 1.0
+    assert approx(step_n(mut vj, m, 1u64).drop_flash, 0.95600, 0.001)
     let near = step_n(mut vj, m, 29u64)
     assert step_n(mut vj, m, 1u64).drop_flash > near.drop_flash
     assert step_n(mut vj, m, 42u64).drop_flash == 0.0
@@ -387,51 +389,22 @@ test "mood transitions ease over 2s without tempo, retarget mid-blend, and prese
     assert vj.auto_vj
 }
 
-test "chords suppress base actions, L3+X beats X mood, opposite scene steps cancel" {
-    let vj = PerpetualVj.new()
+test "tactile independent face and energy, opposite D-pad steps cancel" {
+    let v = PerpetualVj.new()
     let a = AudioAnalyzer.new()
-    vj.apply_input(VjInput { connected: 1u32 }, mut a)
-    let orig_spread = vj.color_spread
-    let orig_energy = vj.intensity_target
-    let orig_scene = vj.scene_a
-
-    // Hold X, then tap LB+RB together -> opposite steps cancel, no energy or spread change
-    vj.apply_input(VjInput { connected: 1u32, held: BTN_X, pressed: BTN_X }, mut a)
-    vj.apply_input(VjInput { connected: 1u32, held: BTN_X | BTN_LB | BTN_RB, pressed: BTN_LB | BTN_RB }, mut a)
-    vj.apply_input(VjInput { connected: 1u32, released: BTN_X | BTN_LB | BTN_RB }, mut a)
-    assert vj.color_spread == orig_spread
-    assert approx(vj.intensity_target, orig_energy, 0.001)
-    assert vj.scene_a == orig_scene
-
-    // Hold X, then tap D-pad right -> Vegas Club (mood 2), NOT kaleido, NOT spread
-    vj.apply_input(VjInput { connected: 1u32, held: BTN_X, pressed: BTN_X }, mut a)
-    vj.apply_input(VjInput { connected: 1u32, held: BTN_X | BTN_RIGHT, pressed: BTN_RIGHT }, mut a)
-    vj.apply_input(VjInput { connected: 1u32, released: BTN_X | BTN_RIGHT }, mut a)
-    assert vj.mood_target == 2u32
-    assert vj.fx_kaleido == 0u32
-    assert vj.color_spread == orig_spread
-
-    // Solo X tap cycles spread on release
-    vj.apply_input(VjInput { connected: 1u32, held: BTN_X, pressed: BTN_X }, mut a)
-    assert vj.color_spread == orig_spread
-    vj.apply_input(VjInput { connected: 1u32, released: BTN_X }, mut a)
-    assert vj.color_spread == (orig_spread + 1u32) % 4u32
-
-    // L3+X fires particle pulse and suppresses both X mode selection and solo L3/X
-    let mood_before = vj.mood_target
-    let spread_before = vj.color_spread
-    vj.apply_input(VjInput { connected: 1u32, held: BTN_L3, pressed: BTN_L3 }, mut a)
-    vj.apply_input(VjInput { connected: 1u32, held: BTN_L3 | BTN_X, pressed: BTN_X }, mut a)
-    assert approx(vj.particle_accent, 1.0, 0.001)
-    vj.apply_input(VjInput { connected: 1u32, held: BTN_L3 | BTN_X | BTN_DOWN, pressed: BTN_DOWN }, mut a)
-    vj.apply_input(VjInput { connected: 1u32, released: BTN_L3 | BTN_X | BTN_DOWN }, mut a)
-    assert vj.mood_target == mood_before
-    assert vj.color_spread == spread_before
-
-    // L3+B fires invert pulse
-    vj.apply_input(VjInput { connected: 1u32, held: BTN_L3, pressed: BTN_L3 }, mut a)
-    vj.apply_input(VjInput { connected: 1u32, held: BTN_L3 | BTN_B, pressed: BTN_B }, mut a)
-    assert approx(vj.invert_pulse, 1.0, 0.001)
+    v.apply_input(VjInput { connected: 1u32 }, mut a)
+    let spread = v.color_spread
+    v.apply_input(VjInput { connected: 1u32, held: BTN_X, pressed: BTN_X }, mut a)
+    v.apply_input(VjInput { connected: 1u32, held: BTN_X, pressed: BTN_RB | BTN_RIGHT | BTN_LEFT }, mut a)
+    assert v.intensity_target == 1.2 && !v.scene_morphing && v.auto_vj
+    v.apply_input(VjInput { connected: 1u32, held: BTN_X, pressed: BTN_UP | BTN_RIGHT }, mut a)
+    v.apply_input(VjInput { connected: 1u32, released: BTN_X }, mut a)
+    assert v.mood_target == 1u32 && v.fx_kaleido == 0u32 && v.color_spread == spread
+    assert current_scene_target(v) == 1u32 && !v.auto_vj
+    v.apply_input(VjInput { connected: 1u32, held: BTN_L3, pressed: BTN_B }, mut a)
+    assert v.invert_pulse == 0.0 && v.touch.pressed == BTN_B
+    v.apply_input(VjInput { connected: 1u32, pressed: BTN_SHARE }, mut a)
+    assert v.invert_pulse == 1.0
 }
 
 test "analog dead zone, zoom, bloom, blackout priority, 300ms return, and neutral reconnect" {
@@ -630,7 +603,7 @@ test "B3 left stick up matches mouse up (negative cam_y)" {
     assert f.cam_y < -0.9
 }
 
-test "B4 L3+X held then D-pad leaves FX and mood untouched" {
+test "tactile L3 and X leave the D-pad available for mood" {
     let vj = PerpetualVj.new()
     let a = AudioAnalyzer.new()
     vj.apply_input(VjInput { connected: 1u32 }, mut a)
@@ -641,7 +614,7 @@ test "B4 L3+X held then D-pad leaves FX and mood untouched" {
     assert vj.fx_mirror == 0u32
     assert vj.fx_kaleido == 0u32
     assert vj.fx_tile == 0u32
-    assert vj.mood_target == 0u32
+    assert vj.mood_target == 3u32
 }
 
 test "B5 slow mouse motion steers steadily without shaking and returns within 300ms" {
@@ -918,7 +891,7 @@ test "T22 quiet live, RMS-only probe, high-only input, 6.5s Auto fallback, Live 
     assert syn_min > 0.035
 }
 
-test "T26 world switches via key 2, arrow, X+RB, and Auto stay finite with valid scene/mood/blackout" {
+test "T26 world switches via key 2, arrow, D-pad right under X, and Auto stay finite with valid scene/mood/blackout" {
     let dt: f32 = 0.016667
     for scen in 0u32..5u32 {
         let a = AudioAnalyzer.new()
@@ -933,10 +906,10 @@ test "T26 world switches via key 2, arrow, X+RB, and Auto stay finite with valid
                 if fr >= 360u64 && fr <= 364u64 { inp.held = BTN_X }
                 if fr == 360u64 { inp.pressed = BTN_X }
                 if fr == 362u64 {
-                    inp.held = BTN_X | BTN_RB
-                    inp.pressed = BTN_RB
+                    inp.held = BTN_X | BTN_RIGHT
+                    inp.pressed = BTN_RIGHT
                 }
-                if fr == 363u64 { inp.released = BTN_RB }
+                if fr == 363u64 { inp.released = BTN_RIGHT }
                 if fr == 365u64 { inp.released = BTN_X }
             }
             vj.apply_input(inp, mut a)

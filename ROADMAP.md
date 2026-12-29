@@ -9,7 +9,7 @@ The music leads. A first tap feels good, coordinated gestures open up more possi
 | Target | Milestone | What the player should feel |
 | --- | --- | --- |
 | [2.2.0](docs/v2.2.0-brief.md) | Musical Intelligence | Follow separate instruments through movement, light and texture. The scene follows live rhythm. |
-| 2.3.0 | Expressive Performance | Good timing, complementary gestures and leaving space create stronger contrasts. Repeated hits have diminishing impact while every input responds. |
+| [2.3.0](docs/v2.3.0-brief.md) | Expressive Performance | Good timing, complementary gestures and leaving space create stronger contrasts. Repeated hits have diminishing impact while every input responds. |
 | 2.4.0 | World-specific drops | The same charge and release gesture creates a distinct physical reaction in each of the twelve worlds. |
 | 2.5.0 | New signature worlds | Explore new environments. Candidates include Furnace, Shatter, Orrery, Cathedral, Canopy and Afterhours. |
 | 2.6.0 | Intelligent Auto-VJ | Hands-free direction follows phrases, builds, breakdowns and returns while respecting mood and energy. |

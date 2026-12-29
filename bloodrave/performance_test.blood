@@ -1,0 +1,212 @@
+namespace bloodrave
+
+priv fn show_clock(rate: u32, phase: f32) -> AudioMetrics {
+    AudioMetrics { audio_source: 0u32, bpm_x10: rate * 10u32, prediction: 1.0, beat_phase: phase }
+}
+
+priv fn play_frame(mut v: PerpetualVj, inp: VjInput, m: AudioMetrics, dt: f32) -> VjFrame {
+    let a = AudioAnalyzer.new()
+    v.apply_input(inp, mut a)
+    v.step(m, [0.0; 8], dt, 1920u32, 1080u32, 60.0)
+}
+
+// Rotate through every manual source. Space, stage and A include both edges
+// in one poll, as happens with a very short press at a slow frame rate.
+priv fn manual_tap(source: u64) -> VjInput {
+    let p = VjInput { connected: 1u32 }
+    if source < 2u64 {
+        let bit = source.to_u32() + 1u32
+        p.flags = (bit << DROP_DOWN_SHIFT) | (bit << DROP_UP_SHIFT)
+    } else if source == 2u64 {
+        p.pressed = BTN_A
+        p.released = BTN_A
+    } else if source == 3u64 {
+        p.pressed = BTN_GUIDE
+    } else {
+        p.drop_trigger = 1u32
+    }
+    p
+}
+
+priv fn rested_strength(rate: u32) {
+    let m = show_clock(rate, 0.0)
+    let dt = if rate == 0u32 { 0.0125 } else { 1.5 / rate.to_f32() }
+    for source in 0..5u64 {
+        let v = PerpetualVj.new()
+        let _ = play_frame(mut v, VjInput { connected: 1u32 }, m, dt)
+        let a = play_frame(mut v, manual_tap(source), m, dt)
+        assert a.drop_flash == 1.0
+        let b = play_frame(mut v, VjInput { connected: 1u32 }, m, dt)
+        assert b.drop_flash < a.drop_flash && b.drop_flash > 0.0
+        for n in 0..160u64 {
+            let p = VjInput { connected: 1u32, held: BTN_A }
+            if n == 0u64 { p.pressed = BTN_A }
+            let hold = play_frame(mut v, p, m, dt)
+            if n == 0u64 { assert hold.fx_flags >> 24u32 > 0u32 }
+        }
+        let f = play_frame(mut v, VjInput { connected: 1u32, released: BTN_A }, m, dt)
+        assert approx(f.drop_flash, 1.6, 0.001)
+        assert f.fx_flags >> 24u32 == 0u32
+    }
+}
+
+test "performance rested tap and recovery at 100 BPM" { rested_strength(100u32) }
+test "performance rested tap and recovery at 120 BPM" { rested_strength(120u32) }
+test "performance rested tap and recovery at 128 BPM" { rested_strength(128u32) }
+test "performance rested tap and recovery at 140 BPM" { rested_strength(140u32) }
+test "performance rested tap and recovery at fallback tempo" { rested_strength(0u32) }
+
+test "performance direction is sampled once at release with smooth tapers around both centers" {
+    let rates: [u32; 4] = [100u32, 120u32, 128u32, 140u32]
+    for r in 0..4u64 {
+        let sec = 60.0 / rates[r].to_f32()
+        let limit = if r == 3u64 { 0.20 * sec } else { 0.09 }
+        let offsets: [f32; 4] = [0.0, 0.040, (0.040 + limit) * 0.5, limit]
+        for side in 0..4u64 {
+            let sign = if side % 2u64 == 0u64 { 1.0 } else { -1.0 }
+            for i in 0..4u64 {
+                let phase = (if side < 2u64 { 0.0 } else { 0.5 }) + sign * offsets[i] / sec
+                if phase < 0.0 { phase += 1.0 }
+                let v = PerpetualVj.new()
+                let f = play_frame(mut v, manual_tap(0u64), show_clock(rates[r], phase), MUSIC_DT)
+                let expected: f32 = if i < 2u64 { 1.0 } else if i == 2u64 { 0.5 } else { 0.0 }
+                assert approx(f.drop_direction, if side < 2u64 { expected } else { -expected }, 0.0001)
+                assert f.drop_flash == 1.0 && f.drop_age == 0.0
+                let next = play_frame(mut v, VjInput {}, show_clock(0u32, 0.5), MUSIC_DT)
+                assert next.drop_direction == f.drop_direction && !v.manual_hit
+            }
+        }
+    }
+    let v = PerpetualVj.new()
+    let weak = show_clock(120u32, 0.5)
+    weak.prediction = 0.45
+    assert play_frame(mut v, manual_tap(0u64), weak, MUSIC_DT).drop_direction == -0.45
+    weak.bpm_x10 = 0u32
+    assert play_frame(mut v, manual_tap(0u64), weak, MUSIC_DT).drop_direction == 0.0
+    assert play_frame(mut v, manual_tap(0u64), show_clock(140u32, 0.25), MUSIC_DT).drop_direction == 0.0
+}
+
+priv fn reserve_history(rate: u32, rapid: bool) {
+    let m = show_clock(rate, 0.0)
+    let dt = if rate == 0u32 { 0.0125 } else { 1.5 / rate.to_f32() }
+    let idle = VjInput { connected: 1u32 }
+    let histories = if rapid { 2u64 } else { 1u64 }
+    for history in 0..histories {
+        let charge = history == 1u64
+        let v = PerpetualVj.new()
+        let _ = play_frame(mut v, idle, m, dt)
+        let gap = if !rapid { 40u64 } else { 10u64 }
+        for n in 0..16u64 {
+            let f = play_frame(mut v, manual_tap(n % 5u64), m, dt)
+            if !rapid { assert f.drop_flash == 1.0 }
+            else { assert approx(f.drop_flash, if n < 5u64 { 1.0 - n.to_f32() * 0.09 } else { 0.63 }, 0.0001) }
+            assert v.manual_hit && f.intensity == 1.0
+            if n < 15u64 {
+                for _k in 1..gap {
+                    let _ = play_frame(mut v, idle, m, dt)
+                    assert !v.manual_hit
+                }
+            }
+        }
+        for n in 0..160u64 {
+            let p = idle
+            if charge {
+                p.held = BTN_A
+                if n == 0u64 { p.pressed = BTN_A }
+            }
+            let _ = play_frame(mut v, p, m, dt)
+        }
+        let hit = if charge { VjInput { connected: 1u32, released: BTN_A } } else { manual_tap(4u64) }
+        assert approx(play_frame(mut v, hit, m, dt).drop_flash, if charge { 1.6 } else { 1.0 }, 0.001)
+    }
+}
+
+test "performance sixteen full quarter notes at 100 BPM" { reserve_history(100u32, false) }
+test "performance sixteen full quarter notes at 120 BPM" { reserve_history(120u32, false) }
+test "performance sixteen full quarter notes at 128 BPM" { reserve_history(128u32, false) }
+test "performance sixteen full quarter notes at 140 BPM" { reserve_history(140u32, false) }
+test "performance sixteen full quarter notes at fallback tempo" { reserve_history(0u32, false) }
+
+test "performance rapid sequence with rest and charge recovery at 100 BPM" { reserve_history(100u32, true) }
+test "performance rapid sequence with rest and charge recovery at 120 BPM" { reserve_history(120u32, true) }
+test "performance rapid sequence with rest and charge recovery at 128 BPM" { reserve_history(128u32, true) }
+test "performance rapid sequence with rest and charge recovery at 140 BPM" { reserve_history(140u32, true) }
+test "performance rapid sequence with rest and charge recovery at fallback tempo" { reserve_history(0u32, true) }
+
+test "performance trigger and palette gestures layer once on release across a world change" {
+    let m = show_clock(120u32, 0.0)
+    for mask in 0..8u64 {
+        let v = PerpetualVj.new()
+        let _ = play_frame(mut v, VjInput { connected: 1u32 }, m, MUSIC_DT)
+        let p = VjInput { connected: 1u32, pressed: BTN_A, held: BTN_A }
+        if mask & 1u64 != 0u64 { p.lt = 0.8 }
+        if mask & 2u64 != 0u64 { p.rt = 0.7 }
+        for j in 0..120u64 {
+            if j == 1u64 { p.pressed = 0u32 }
+            if j == 72u64 { p.scene_key = 4i32 }
+            if j == 73u64 { p.scene_key = -1i32 }
+            if j == 92u64 && mask & 4u64 != 0u64 {
+                p.pressed = BTN_VIEW | BTN_UP
+                p.released = BTN_VIEW | BTN_UP
+            }
+            if j == 93u64 {
+                p.pressed = 0u32
+                p.released = 0u32
+            }
+            let _ = play_frame(mut v, p, m, MUSIC_DT)
+        }
+        p.lt = 0.0
+        p.held = 0u32
+        p.released = BTN_A
+        let f = play_frame(mut v, p, show_clock(140u32, 0.5), MUSIC_DT)
+        assert approx(f.drop_flash, 1.6, 0.001) && f.drop_direction == -1.0
+        assert (f.drop_reveal == 0.8) == (mask & 1u64 != 0u64)
+        assert f.drop_overdrive == p.rt
+        assert (f.burst_palette == 2u32) == (mask & 4u64 != 0u64)
+        if mask & 4u64 != 0u64 { assert f.palette_a == 1u32 && f.palette_morph == 0.0 }
+        assert f.scene_morph > 0.0 && v.fx_strobe == 0u32 && v.reserve == 0.7
+    }
+}
+
+test "performance cancelled keyboard and trigger stack keeps palette without spending reserve" {
+    for reason in 0..2u64 {
+        let m = show_clock(120u32, 0.0)
+        let v = PerpetualVj.new()
+        let p = VjInput { connected: 1u32 }
+        let _ = play_frame(mut v, p, m, MUSIC_DT)
+        p.flags = (1u32 << DROP_DOWN_SHIFT) | (1u32 << DROP_HELD_SHIFT)
+        p.lt = 0.75
+        p.rt = 0.65
+        for j in 0..32u64 {
+            if j == 1u64 { p.flags = 1u32 << DROP_HELD_SHIFT }
+            if j == 20u64 { p.palette_next = 1u32 }
+            if j == 21u64 { p.palette_next = 0u32 }
+            let _ = play_frame(mut v, p, m, MUSIC_DT)
+        }
+        if reason == 0u64 { p.connected = 0u32 } else { p.flags = DROP_CANCEL }
+        let f = play_frame(mut v, p, m, MUSIC_DT)
+        assert f.drop_flash == 0.0 && v.drop_sources == 0u32 && v.reserve == 1.0
+        assert f.palette_b == 1u32 && f.palette_morph > 0.0
+        let _ = play_frame(mut v, VjInput { connected: 1u32, held: BTN_A }, m, MUSIC_DT)
+        let clean = play_frame(mut v, manual_tap(0u64), m, MUSIC_DT)
+        assert clean.drop_reveal == 0.0 && clean.drop_overdrive == 0.0 && clean.burst_palette == 0u32
+        assert clean.drop_flash == 1.0
+    }
+}
+
+test "performance tracker lag shifts emphasis without shifting the release" {
+    for rate in 0..4u64 {
+        let rates: [u32; 4] = [100u32, 120u32, 128u32, 140u32]
+        let bpm = rates[rate]
+        for side in 0..2u64 {
+            let offset: f32 = (if side == 0u64 { -0.040 } else { 0.040 }) - 0.016
+            let phase = offset * bpm.to_f32() / 60.0
+            if phase < 0.0 { phase += 1.0 }
+            let v = PerpetualVj.new()
+            let f = play_frame(mut v, manual_tap(0u64), show_clock(bpm, phase), MUSIC_DT)
+            assert f.drop_age == 0.0 && f.drop_flash == 1.0
+            if side == 0u64 { assert f.drop_direction < 1.0 && f.drop_direction > 0.65 }
+            else { assert f.drop_direction == 1.0 }
+        }
+    }
+}

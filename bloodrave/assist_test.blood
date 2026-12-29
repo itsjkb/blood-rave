@@ -1,0 +1,344 @@
+namespace bloodrave
+
+// Start on a nonzero phase, play through two unprompted beats and switch
+// instruments. Ignore every target. Neither feedback nor an end cue may fire.
+test "assist follows isolated drum, snare, hats and sustained mids across rests" {
+    let rates: [u32; 3] = [30u32,60u32,120u32]
+    for k in 0..3u64 {
+        let hz = rates[k]
+        let dt = 1.0 / hz.to_f32()
+        let e = Exercise {}
+        let count = 0u32
+        let n = 0u32
+        while n < 20u32 * hz && count < 4u32 {
+            let phase = ((n + hz / 8u32) % (hz / 2u32)).to_f32() * 2.0 * dt
+            let pulse = if phase < 0.08 { 0.95 } else { 0.0 }
+            let m = AudioMetrics {}
+            if count == 0u32 { m.kick = 0.8 }
+            if count == 1u32 { m.snare = pulse }
+            if count == 2u32 { m.high = pulse }
+            if count == 3u32 { m.mid = 0.79 }
+            let c = VjCue { mode: 2u32, pad: 1u32, phase, period: 0.5 }
+            let old = e.action
+            listen(mut e, m, dt, c.period)
+            exercise_tick(mut e, mut c, true, false, false, dt)
+            assert c.confirmed == 0u32 && !e.engaged && c.trigger == 0.0
+            if c.action == 4u32 { assert c.duration == 0.0 }
+            else if old == 0u32 || old == 4u32 {
+                assert c.beats >= 2.0 && c.beats <= 3.0
+                assert c.face == (1u32 << count)
+                count += 1u32
+            } else {
+                assert c.face == (1u32 << (count - 1u32))
+            }
+            n += 1u32
+        }
+        assert count == 4u32
+    }
+    let e = Exercise {}
+    listen(mut e, AudioMetrics { mid: 1.0, snare: 0.5 }, MUSIC_DT, 0.5)
+    assert leading_voice(e) == BTN_B
+}
+
+priv fn at_line(face: u32, action: u32) -> Exercise {
+    Exercise { face, action, mode: 3u32, phase: 0.98, period: 0.5, opacity: 1.0,
+        pad: true, beats: 0.02 }
+}
+
+test "assist B X Y press lands even between polls, padding the release does not retrigger" {
+    for i in 1..4u64 {
+        let face = 1u32 << i.to_u32()
+        for trial in 0..3u64 {
+            let v = PerpetualVj.new()
+            v.practice.mode = 3u32
+            rehearsal(mut v, VjInput { connected: 1u32 }, 0.98)
+            v.practice.exercise = at_line(face,1u32)
+            let p = VjInput { connected: 1u32 }
+            if trial == 0u64 { p.key_faces = face }
+            else {
+                p.pressed = face
+                if trial == 1u64 { p.released = face }
+                else { p.held = face }
+            }
+            rehearsal(mut v,p,0.0)
+            let c = v.practice.cue
+            assert c.action == 4u32 && c.face == face && c.confirmed == HEARD_TAP
+            assert c.pad == (if trial == 0u64 { 0u32 } else { 1u32 })
+            assert approx(c.progress,0.0,0.00001) && ((c.marks >> 21u32) & face) != 0u32
+            rehearsal(mut v,VjInput { connected: 1u32, released: face },0.07)
+            assert v.practice.cue.confirmed == HEARD_TAP && v.practice.exercise.result.remaining < 1.2
+            assert approx(v.practice.cue.progress,0.0,0.00001)
+        }
+    }
+}
+
+test "assist pressure is live and an incomplete squeeze overrides accurate release timing" {
+    for i in 0..6u64 {
+        let boost = i < 3u64
+        let action = if boost { 3u32 } else { 5u32 }
+        let face = if boost { BTN_X } else { BTN_B }
+        let v = PerpetualVj.new()
+        v.practice.mode = 3u32
+        rehearsal(mut v,VjInput { connected: 1u32 },0.98)
+        v.practice.exercise = at_line(face,action)
+        for n in 0..61u64 {
+            let p = VjInput { connected: 1u32, held: face }
+            if n == 0u64 { p.pressed = face }
+            if n == 60u64 { p.held = 0u32; p.released = face }
+            if n >= 30u64 {
+                if boost { p.rt = if i == 0u64 { 0.61 } else if n == 60u64 { if i == 1u64 { 0.68 } else { 0.74 } } else { 0.79 } }
+                else { p.lt = if i == 3u64 { 0.55 } else if i == 5u64 && n >= 58u64 { 0.0 } else { 0.62 } }
+            }
+            rehearsal(mut v,p,(n % 30u64).to_f32()/30.0)
+            let c = v.practice.cue
+            if n == 0u64 { assert c.confirmed == HEARD_HOLD && c.duration == 2.0 && c.trigger == 1.0 }
+            if n >= 30u64 && n < 60u64 {
+                assert c.amount == (if boost { p.rt } else { p.lt })
+                assert c.aim == (if boost { 0.75 } else { 0.60 })
+                assert ((c.marks & ON_TARGET) != 0u32) == (i != 0u64 && i != 3u64)
+            }
+        }
+        if i == 4u64 {
+            assert v.practice.cue.confirmed == OPENING_LT
+            for j in 1..8u64 {
+                rehearsal(mut v,VjInput { connected: 1u32, lt: 0.62 },j.to_f32()/30.0)
+            }
+        }
+        // Trial 1 reached 79% and is still easing through 68% on X-up.
+        let results: [u32; 6] = [NEED_RT, HEARD_BOOST, HEARD_BOOST, NEED_DIM, OPEN_LT, HEARD_DIM]
+        assert v.practice.cue.confirmed == results[i] && v.practice.cue.action == 4u32
+    }
+}
+
+test "assist Conductor schedules four beat A bars and solo steering, keyboard omits analog prompts" {
+    for trial in 0..2u64 {
+        let e = Exercise { mode: 3u32, pad: trial == 0u64 }
+        for n in 0..16u64 {
+            schedule(mut e)
+            if e.face == BTN_A && e.action != 1u32 { assert cue_duration(e) == 4.0 }
+            if trial == 1u64 { assert e.action <= 2u32 && e.face != 0u32 }
+            if trial == 0u64 && (n % 4u64) == 2u64 {
+                let turn = n % 8u64 == 2u64
+                let direction = if n < 8u64 { 0u32 } else { 1u32 }
+                assert e.face == 0u32 && e.action == (if turn { 6u32 } else { 8u32 }) + direction
+            }
+        }
+    }
+    for action in 6..10u32 {
+        let direction = if action == 6u32 || action == 9u32 { -0.6 } else { 0.6 }
+        let amount = cue_level(action,0.0,0.0,direction,0.02,0.02,direction)
+        assert amount > 0.5
+        let e = at_line(0u32,action)
+        let c = VjCue { mode: 3u32, pad: 1u32, phase: 0.0, period: 0.5, amount }
+        exercise_tick(mut e,mut c,true,false,false,MUSIC_DT)
+        assert c.confirmed == HEARD_MOVE && c.duration == 2.0 && c.face == 0u32
+        e.beats = -1.98
+        c = VjCue { mode: 3u32, pad: 1u32, phase: 0.02, period: 0.5 }
+        exercise_tick(mut e,mut c,true,false,false,MUSIC_DT)
+        assert c.confirmed == HEARD_CENTER && c.action == 4u32
+    }
+}
+
+test "assist switches devices without impossible targets, stale stick success or new pressure requirements" {
+    for i in 0..4u64 {
+        let action = if i == 0u64 { 3u32 } else if i == 1u64 { 5u32 } else { 8u32 }
+        let face = if action == 8u32 { 0u32 } else { BTN_X }
+        let e = at_line(face,action)
+        let c = VjCue { mode: 3u32, pad: 0u32, period: 0.5, phase: 0.0 }
+        if i == 3u64 { c.pad = 1u32; c.amount = 0.8; e.stick_busy = true }
+        exercise_tick(mut e,mut c,true,false,false,MUSIC_DT)
+        assert c.trigger == 0.0 && c.confirmed == 0u32 && !e.engaged
+        if i <= 1u64 {
+            assert c.action == 2u32 && c.face == BTN_X && approx(c.beats,0.0,0.00001)
+            c = VjCue { mode: 3u32, pad: 1u32, period: 0.5, phase: 0.03 }
+            exercise_tick(mut e,mut c,true,false,false,MUSIC_DT)
+            assert c.action == 2u32 && c.trigger == 0.0
+        } else if i == 2u64 { assert c.action == 4u32 }
+        else {
+            c = VjCue { mode: 3u32, pad: 1u32, period: 0.5, phase: 0.03, marks: BTN_A << 25u32 }
+            exercise_tick(mut e,mut c,true,false,false,MUSIC_DT)
+            assert c.action == 4u32 && c.confirmed == 0u32
+        }
+    }
+}
+
+test "assist rests continue through free play and a cue survives a stray tap" {
+    for spacing in 1..5u32 {
+        let e = Exercise { mode: 2u32, pad: true, period: 0.5, phase: 0.0,
+            beats: 5.0, action: 4u32, face: BTN_A, opacity: 1.0 }
+        for n in 1..241u32 {
+            let face = 1u32 << (spacing - 1u32)
+            let pulse = (n % (30u32 * spacing)) == 0u32
+            let c = VjCue { mode: 2u32, pad: 1u32, period: 0.5,
+                phase: (n % 30u32).to_f32()/30.0 }
+            if pulse { c.marks = face << 21u32 }
+            exercise_tick(mut e,mut c,true,(pulse && face == BTN_A) || n == 240u32,false,MUSIC_DT)
+            if n <= 149u32 { assert c.action == 4u32 }
+            if n >= 151u32 && n < 240u32 { assert c.action == 1u32 && c.confirmed == 0u32 }
+            if n == 240u32 { assert c.confirmed == HEARD_TAP }
+        }
+        assert e.result.code == HEARD_TAP && e.action == 4u32
+    }
+}
+
+// Cover a long full squeeze, a pull before the scheduled start, and a
+// blackout unrelated to any LT suggestion. Resume with a fresh pre-roll.
+test "assist full LT skips the covered target and preserves the phrase cursor without grading" {
+    for trial in 0..3u64 {
+        let v = PerpetualVj.new()
+        v.practice.mode = 3u32
+        rehearsal(mut v,VjInput { connected: 1u32 },0.98)
+        let e = at_line(BTN_B, if trial == 2u64 { 3u32 } else { 5u32 })
+        e.phrase = 2u32
+        if trial == 1u64 { e.beats = 2.02 }
+        v.practice.exercise = e
+        for n in 0..273u64 {
+            let p = VjInput { connected: 1u32 }
+            if n == 0u64 && trial != 1u64 { p.pressed = BTN_B }
+            if n < 60u64 && trial != 1u64 { p.held = BTN_B }
+            if n == 60u64 && trial != 1u64 { p.released = BTN_B }
+            if n >= 30u64 && n < 150u64 { p.lt = 1.0 }
+            let m = show_clock(120u32,(n % 30u64).to_f32()/30.0)
+            m.energy = 0.5
+            let f = play_frame(mut v,p,m,MUSIC_DT)
+            let c = v.practice.cue
+            if p.lt == 1.0 {
+                assert f.blackout == 1.0 && c.marks & 1u32 != 0u32
+                assert c.action == 0u32 && c.confirmed == 0u32
+            }
+            if n == 150u64 {
+                assert c.action == 4u32 && c.marks & (CUE_EARLY | CUE_LATE) == 0u32
+                assert c.confirmed == (if trial == 2u64 { 0u32 } else { EASE_LT })
+            }
+            if n == 230u64 { assert c.confirmed == 0u32 }
+        }
+        assert v.practice.cue.action == 6u32 && v.practice.cue.beats >= 2.0
+    }
+}
+
+// Long but unrelated presses during pre-roll must not consume a cue, even
+// when the button is the same one needed a beat later. Finish at the line.
+test "assist 200 to 350 ms free taps preserve the target and next answer" {
+    let rates: [u32; 3] = [30u32,60u32,120u32]
+    let lengths: [f32; 4] = [0.20,0.25,0.30,0.35]
+    for r in 0..3u64 {
+        let hz = rates[r]
+        let half = hz / 2u32
+        let dt = 1.0 / hz.to_f32()
+        for j in 0..4u64 {
+            let frames = (lengths[j]*hz.to_f32()+0.5).to_u32()
+            let e = Exercise { mode: 2u32, pad: true, action: 1u32, face: BTN_X, period: 0.5, phase: 0.0, beats: 3.0 }
+            for n in 0..(3u32*half+1u32) {
+                let k = n % half
+                let face = if n < half { BTN_B } else { BTN_X }
+                let marks = if k == 0u32 { face << 21u32 } else { 0u32 }
+                if k < frames { marks |= face << 25u32 }
+                // Start the second free press early. Keep the last beat
+                // clear so there is no ambiguity about the final answer.
+                if n >= 2u32*half && n < 3u32*half { marks = 0u32 }
+                let c = VjCue { mode: 2u32, pad: 1u32, period: 0.5, marks,
+                    phase: k.to_f32()/half.to_f32() }
+                exercise_tick(mut e,mut c,true,false,false,dt)
+                if n < 3u32*half {
+                    assert c.action == 1u32 && c.confirmed == 0u32
+                    assert approx(c.beats,3.0-n.to_f32()/half.to_f32(),0.00001)
+                }
+            }
+            assert e.result.code == HEARD_TAP && approx(e.result.offset_sec,0.0,0.00001)
+        }
+    }
+}
+
+// Offset is measured in polls from the actual face release. Pressing a
+// trigger below the target is tested separately from letting it go.
+priv fn release_pair(face: u32, action: u32, hz: u32, lead: u32, lag: u32) -> u32 {
+    let dt = 1.0/hz.to_f32()
+    let total = hz/5u32
+    let origin = if face == BTN_A { 4.0 } else { 2.0 }
+    let e = Exercise { mode: 3u32, pad: true, period: 0.5, action, face,
+        phase: 0.6, beats: 0.4-origin, engaged: true, opacity: 1.0 }
+    for n in 0..(total*2u32) {
+        let down = n < total
+        let pressed = n+lead < total+lag
+        let amount = if pressed { 0.85 } else { 0.0 }
+        let marks = if !down { 0u32 } else if face==BTN_A { 4u32 } else { face<<25u32 }
+        let beat = 0.60 + 2.0*n.to_f32()*dt
+        let c = VjCue { mode: 3u32, pad: 1u32, period: 0.5, marks, amount,
+            phase: beat-std.f32.floor(beat) }
+        exercise_tick(mut e,mut c,true,n==total && face==BTN_A,true,dt)
+        if n == total {
+            assert c.action == 4u32 && c.confirmed != 0u32
+            assert approx(c.progress,0.0,0.00001)
+        }
+    }
+    e.result.code
+}
+
+test "assist release order honors A overdrive and a 100 ms margin on X Y and LT" {
+    let rates: [u32; 3] = [30u32,60u32,120u32]
+    for r in 0..3u64 {
+        let hz = rates[r]
+        let edge = hz/10u32
+        assert release_pair(BTN_A,3u32,hz,1u32,0u32) == NEED_RT
+        assert release_pair(BTN_A,3u32,hz,0u32,0u32) == NEED_RT
+        assert release_pair(BTN_A,3u32,hz,0u32,1u32) == HEARD_BOOST
+        for i in 0..2u64 {
+            let boost = if i==0u64 { BTN_X } else { BTN_Y }
+            let dim = if i==0u64 { BTN_A } else { BTN_B }
+            assert release_pair(boost,3u32,hz,edge+1u32,0u32) == NEED_RT
+            assert release_pair(boost,3u32,hz,edge,0u32) == HEARD_BOOST
+            assert release_pair(boost,3u32,hz,0u32,0u32) == HEARD_BOOST
+            assert release_pair(boost,3u32,hz,0u32,1u32) == HEARD_BOOST
+            assert release_pair(dim,5u32,hz,1u32,0u32) == HEARD_DIM
+            assert release_pair(dim,5u32,hz,0u32,0u32) == HEARD_DIM
+            assert release_pair(dim,5u32,hz,0u32,edge) == HEARD_DIM
+            assert release_pair(dim,5u32,hz,0u32,edge+1u32) == OPEN_LT
+        }
+    }
+}
+
+// Simulate the last 200 ms of a real X/Y hold. A smooth, centered release
+// leaves the trigger at half its peak when the face button comes up.
+priv fn gradual_rt(face: u32, hz: u32, peak: f32, width: f32, gap: u32, expect: bool) {
+    let dt = 1.0 / hz.to_f32()
+    let total = hz/5u32
+    let e = Exercise { mode: 3u32, pad: true, period: 0.5, action: 3u32, face,
+        phase: 0.6, beats: -1.6, engaged: true, opacity: 1.0 }
+    for n in 0..(total+1u32) {
+        let remaining = total - n
+        let amount = if width > 0.0 {
+            peak * clamp_f32(0.5 + remaining.to_f32()*dt/width,0.0,1.0)
+        } else if remaining > gap { peak } else { 0.38 }
+        let beat = 0.60 + 2.0*n.to_f32()*dt
+        let c = VjCue { mode: 3u32, pad: 1u32, period: 0.5, amount,
+            phase: beat-std.f32.floor(beat), marks: if n < total { face << 25u32 } else { 0u32 } }
+        exercise_tick(mut e,mut c,true,false,false,dt)
+        if n < total {
+            let expired = width == 0.0 && remaining+hz/10u32 < gap
+            assert ((c.marks & ON_TARGET) != 0u32) == (peak >= 0.75 && !expired)
+            assert c.amount == amount && c.aim == 0.75
+        } else {
+            assert c.action == 4u32 && approx(c.progress,0.0,0.00001)
+        }
+    }
+    assert e.result.code == (if expect { HEARD_BOOST } else { NEED_RT })
+}
+
+test "assist X and Y keep the pressure cue through gradual releases but require a recent target" {
+    let rates: [u32; 3] = [30u32,60u32,120u32]
+    let spans: [f32; 3] = [0.08,0.10,0.12]
+    for r in 0..3u64 {
+        let hz = rates[r]
+        for v in 0..2u64 {
+            let face = if v == 0u64 { BTN_X } else { BTN_Y }
+            for j in 0..3u64 {
+                gradual_rt(face,hz,0.80,spans[j],0u32,true)
+                gradual_rt(face,hz,1.00,spans[j],0u32,true)
+                gradual_rt(face,hz,0.74,spans[j],0u32,false)
+            }
+            gradual_rt(face,hz,0.80,0.0,hz/10u32,true)
+            gradual_rt(face,hz,0.80,0.0,hz/10u32+1u32,false)
+            gradual_rt(face,hz,0.80,0.0,hz/10u32+2u32,false)
+        }
+    }
+}

@@ -1,0 +1,160 @@
+namespace bloodrave
+
+priv fn pressure_frame(mut v: PerpetualVj, l: f32, r: f32, dt: f32) -> VjFrame {
+    play_frame(mut v, VjInput { connected: 1u32, lt: l, rt: r }, show_clock(120u32, 0.0), dt)
+}
+
+priv fn pressure_orders(dt: f32, count: u64) {
+    for grip in 0..2u64 {
+        let l: f32 = if grip == 0u64 { 0.57 } else { 1.0 }
+        let escape = PerpetualVj.new()
+        let vent = PerpetualVj.new()
+        let _ = pressure_frame(mut escape, 0.0, 0.0, dt)
+        let _ = pressure_frame(mut vent, 0.0, 0.0, dt)
+        for _i in 0..count {
+            let a = pressure_frame(mut escape, l, 0.87, dt)
+            let b = pressure_frame(mut vent, l, 0.87, dt)
+            if l == 1.0 { assert a.blackout == 1.0 && b.blackout == 1.0 }
+        }
+        assert escape.zoom < 0.87 && escape.pad_rt > 0.84
+        let out = pressure_frame(mut escape, 0.0, 0.87, dt)
+        let inward = pressure_frame(mut vent, l, 0.0, dt)
+        assert out.rebound > 0.0 && out.rebound <= 1.0
+        if l == 1.0 { assert inward.blackout == 1.0 && inward.rebound == 0.0 }
+        else { assert inward.rebound < 0.0 && inward.rebound >= -1.0 }
+        for _i in 0..count {
+            let a = pressure_frame(mut escape, 0.0, 0.87, dt)
+            let b = pressure_frame(mut vent, l, 0.0, dt)
+            assert a.zoom <= 1.8 && b.zoom >= 0.65
+            assert a.time_sec > b.time_sec && a.clock_sec == b.clock_sec
+        }
+        assert escape.zoom > 1.22 && vent.zoom < 0.83
+        let black = pressure_frame(mut escape, 1.0, 1.0, dt)
+        assert black.blackout == 1.0 && black.rebound == 0.0
+    }
+}
+
+test "triggers partial pressure and full LT with RT, both release orders at 30 Hz" { pressure_orders(1.0/30.0, 12u64) }
+test "triggers partial pressure and full LT with RT, both release orders at 60 Hz" { pressure_orders(1.0/60.0, 24u64) }
+test "triggers partial pressure and full LT with RT, both release orders at 120 Hz" { pressure_orders(1.0/120.0, 48u64) }
+
+test "triggers slow opening stays smooth and deliberate snap returns to neutral" {
+    let a = PerpetualVj.new()
+    let b = PerpetualVj.new()
+    let _ = pressure_frame(mut a, 0.0, 0.0, MUSIC_DT)
+    let _ = pressure_frame(mut b, 0.0, 0.0, MUSIC_DT)
+    let _ = pressure_frame(mut a, 1.0, 0.0, MUSIC_DT)
+    let _ = pressure_frame(mut b, 1.0, 0.0, MUSIC_DT)
+    let previous: f32 = 1.0
+    let peak: f32 = 1.0
+    for n in 0..80u64 {
+        let x = pressure_frame(mut a, 1.0 - n.to_f32()/60.0, 0.0, MUSIC_DT)
+        let y = pressure_frame(mut b, 0.0, 0.0, MUSIC_DT)
+        assert x.blackout <= previous && x.rebound == 0.0
+        assert x.zoom <= 1.0 && y.rebound >= 0.0 && y.rebound <= 0.64
+        previous = x.blackout
+        if y.zoom > peak { peak = y.zoom }
+    }
+    assert peak > 1.045 && b.zoom == 1.0 && a.zoom == 1.0 && b.trigger.recoil == 0.0
+}
+
+test "triggers RT strike decays to a sustained expansion, B reverses with pressure" {
+    let v = PerpetualVj.new()
+    let _ = pressure_frame(mut v, 0.0, 0.0, MUSIC_DT)
+    let hit = pressure_frame(mut v, 0.0, 1.0, MUSIC_DT)
+    assert hit.pump == 1.0 && hit.zoom > 1.0 && hit.time_sec > hit.clock_sec
+    for _n in 0..36u64 { let _ = pressure_frame(mut v, 0.0, 1.0, MUSIC_DT) }
+    assert v.trigger.pump == 0.0 && v.zoom > 1.29
+    let p = VjInput { connected: 1u32, pressed: BTN_B, held: BTN_B, rt: 1.0 }
+    let m = AudioMetrics {}
+    let _ = play_frame(mut v, p, m, MUSIC_DT)
+    p.pressed = 0u32
+    let outward = play_frame(mut v, p, m, MUSIC_DT)
+    assert outward.surface_age > MUSIC_DT
+    p.rt = 0.0
+    p.lt = 0.72
+    for _n in 0..15u64 { let _ = play_frame(mut v, p, m, MUSIC_DT) }
+    let before = play_frame(mut v, p, m, MUSIC_DT)
+    let after = play_frame(mut v, p, m, MUSIC_DT)
+    assert after.surface_age < before.surface_age
+    assert after.intensity == 1.0 && after.drop_flash == 0.0
+}
+
+test "triggers disconnect, focus, stale reconnect and manual black cannot store an impulse" {
+    for reason in 0..3u64 {
+        let v = PerpetualVj.new()
+        let _ = pressure_frame(mut v, 0.0, 0.0, MUSIC_DT)
+        for _n in 0..24u64 { let _ = pressure_frame(mut v, 1.0, 1.0, MUSIC_DT) }
+        let p = VjInput { connected: 1u32 }
+        if reason == 0u64 { p.connected = 0u32 }
+        if reason == 1u64 { p.flags = DROP_CANCEL }
+        if reason == 2u64 { p.toggle_blackout = 1u32 }
+        let f = play_frame(mut v, p, AudioMetrics {}, MUSIC_DT)
+        assert f.rebound == 0.0 && f.pump == 0.0
+        if reason == 0u64 {
+            for _n in 0..24u64 {
+                let stale = pressure_frame(mut v, 1.0, 1.0, MUSIC_DT)
+                assert stale.rebound == 0.0 && stale.pump == 0.0 && v.pad_rt_target == 0.0 && v.pad_lt_target == 0.0
+            }
+        }
+        for _n in 0..72u64 {
+            let q = pressure_frame(mut v, 0.0, 0.0, MUSIC_DT)
+            assert q.rebound == 0.0 && q.pump == 0.0
+        }
+        if reason == 2u64 {
+            assert v.blackout >= 0.999
+            let _ = play_frame(mut v, p, AudioMetrics {}, MUSIC_DT)
+            assert !v.blackout_target && v.trigger.recoil == 0.0
+        } else {
+            let fresh = pressure_frame(mut v, 0.0, 1.0, MUSIC_DT)
+            assert fresh.pump > 0.9
+        }
+    }
+}
+
+test "triggers charged A uses one reveal and overdrive without extra rebound" {
+    let v = PerpetualVj.new()
+    let _ = pressure_frame(mut v, 0.0, 0.0, MUSIC_DT)
+    let p = VjInput { connected: 1u32, pressed: BTN_A, held: BTN_A, lt: 0.72, rt: 0.88 }
+    let m = show_clock(120u32, 0.0)
+    for _n in 0..120u64 {
+        let f = play_frame(mut v, p, m, MUSIC_DT)
+        p.pressed = 0u32
+        assert f.rebound == 0.0
+    }
+    let hit = play_frame(mut v, VjInput { connected: 1u32, released: BTN_A, rt: 0.88 }, m, MUSIC_DT)
+    assert hit.drop_reveal == 0.72 && hit.drop_overdrive == 0.88 && hit.drop_flash > 1.59
+    assert hit.rebound == 0.0 && v.manual_hit
+    for _n in 0..24u64 {
+        let f = pressure_frame(mut v, 0.0, 0.88, MUSIC_DT)
+        assert f.rebound == 0.0 && !v.manual_hit
+    }
+}
+
+test "triggers B keeps moving through slow sweeps and steady or noisy 42 percent" {
+    let v = PerpetualVj.new()
+    let _ = pressure_frame(mut v, 0.0, 0.0, MUSIC_DT)
+    let p = VjInput { connected: 1u32, pressed: BTN_B, held: BTN_B }
+    let first = play_frame(mut v, p, AudioMetrics {}, MUSIC_DT)
+    let phase = first.surface_age
+    p.pressed = 0u32
+    let flips = 0u32
+    let inward = false
+    for i in 0..600u64 {
+        if i < 84u64 { p.lt = (i.to_f32()) * 0.005 }
+        else if i < 204u64 { p.lt = 0.42 }
+        else if i < 260u64 { p.lt = 0.42 + ((i - 204u64).to_f32()) * 0.005 }
+        else if i < 316u64 { p.lt = 0.70 - ((i - 260u64).to_f32()) * 0.005 }
+        else if i < 500u64 { p.lt = if i % 2u64 == 0u64 { 0.40 } else { 0.44 } }
+        else { p.lt = clamp_f32(0.42 - ((i - 500u64).to_f32()) * 0.005, 0.0, 1.0) }
+        let frame = play_frame(mut v, p, AudioMetrics {}, MUSIC_DT)
+        let speed = (frame.surface_age - phase) / MUSIC_DT
+        assert (speed > 0.70 && speed < 1.01) || (speed < -0.80 && speed > -1.15)
+        if inward != (speed < 0.0) { flips += 1u32 }
+        inward = speed < 0.0
+        if i < 204u64 { assert !inward }
+        if i >= 260u64 && i < 500u64 { assert inward }
+        phase = frame.surface_age
+    }
+    assert flips == 2u32 && !inward
+}

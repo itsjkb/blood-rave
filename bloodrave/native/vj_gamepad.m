@@ -7,6 +7,7 @@
 
 #import <Foundation/Foundation.h>
 #import <GameController/GameController.h>
+#import <CoreHaptics/CoreHaptics.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -16,7 +17,7 @@ static struct {
     id connectObs;
     id disconnectObs;
 
-    uint32_t prevHeld;
+    uint64_t generation;
     BOOL justConnected;
     BOOL swapPendingDisconnect;
     BOOL started;
@@ -29,6 +30,139 @@ static float clampf_unit(float v, float lo, float hi) {
     return v;
 }
 
+// Button notifications and polling share the main queue. Each poll can
+// carry both edges of a tap or a re-press. Only a duplicate edge requires
+// another frame. Saturating the bounded queue still preserves final state.
+typedef struct { uint32_t pressed, released, held, modifiers; } ButtonEdges;
+static struct {
+    ButtonEdges batch[16];
+    uint32_t held, count;
+} edges;
+
+static void reset_edges(uint32_t held) {
+    memset(&edges, 0, sizeof(edges));
+    edges.held = held;
+}
+
+static void button_change(uint32_t bit, BOOL down) {
+    if (!!(edges.held & bit) == !!down) return;
+    if (!edges.count) edges.count = 1;
+    ButtonEdges *b = &edges.batch[edges.count - 1];
+    if (((down ? b->pressed : b->released) & bit) && edges.count < 16) {
+        b = &edges.batch[edges.count++];
+        *b = (ButtonEdges){};
+    }
+    if (down && (bit & 0x0f00u)) {
+        b->modifiers |= bit << 8;
+        if (edges.held & VJ_BTN_VIEW) b->modifiers |= bit;
+        if (edges.held & VJ_BTN_MENU) b->modifiers |= bit << 4;
+    }
+    if (down) { b->pressed |= bit; edges.held |= bit; }
+    else { b->released |= bit; edges.held &= ~bit; }
+    b->held = edges.held;
+}
+
+static BOOL read_edges(VjInput *p) {
+    BOOL any = edges.count > 0;
+    ButtonEdges b = any ? edges.batch[0] : (ButtonEdges){.held = edges.held};
+    p->pressed = b.pressed;
+    p->released = b.released;
+    p->held = b.held;
+    p->modifiers = b.modifiers;
+    if (any) {
+        --edges.count;
+        memmove(edges.batch, edges.batch + 1, edges.count * sizeof(b));
+        edges.batch[edges.count] = (ButtonEdges){};
+    }
+    return any;
+}
+
+// Prefer the controller's own engine. No actuator means no substitute
+// vibration on the Mac. Startup is asynchronous and never gates a frame.
+static CHHapticEngine *motor;
+static BOOL ready;
+static NSTimeInterval lastPulse;
+static void start_motor(void) {
+    __weak CHHapticEngine *engine = motor;
+    ready = NO;
+    [motor startWithCompletionHandler:^(NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (motor && motor == engine) ready = !error;
+        });
+    }];
+}
+
+static void set_motor(GCController *controller) {
+    CHHapticEngine *old = motor;
+    motor = nil;
+    ready = NO;
+    lastPulse = 0;
+    [old stopWithCompletionHandler:nil];
+    motor = [controller.haptics createEngineWithLocality:GCHapticsLocalityDefault];
+    if (!motor) return;
+    motor.playsHapticsOnly = YES;
+    __weak CHHapticEngine *engine = motor;
+    motor.resetHandler = ^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (motor && motor == engine) start_motor();
+        });
+    };
+    motor.stoppedHandler = ^(CHHapticEngineStoppedReason reason) {
+        (void)reason;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (motor == engine) ready = NO;
+        });
+    };
+    start_motor();
+}
+
+void vj_gamepad_feedback(uint32_t strikes, int enabled) {
+    if (!enabled || !(strikes & 15u) || !motor) return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (now - lastPulse < 0.060) return;
+    lastPulse = now;
+    if (!ready) { start_motor(); return; }
+    unsigned i = __builtin_ctz(strikes & 15u);
+    const float power[] = {.60f,.42f,.32f,.25f}, edge[] = {.22f,.64f,.93f,.40f};
+    NSArray *params = @[
+        [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:power[i]],
+        [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:edge[i]]
+    ];
+    CHHapticEvent *pulse = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
+                                                       parameters:params relativeTime:0 duration:i ? .031 : .048];
+    NSError *err = nil;
+    CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithEvents:@[pulse] parameters:@[] error:&err];
+    if (!pattern) return;
+    id<CHHapticPatternPlayer> player = [motor createPlayerWithPattern:pattern error:&err];
+    if (player && ![player startAtTime:CHHapticTimeImmediate error:&err]) ready = NO;
+}
+
+static void watch_buttons(GCController *c, BOOL enable) {
+    GCExtendedGamepad *g = c.extendedGamepad;
+    if (!g) return;
+    set_motor(enable ? c : nil);
+    GCControllerButtonInput *buttons[] = {
+        g.buttonA, g.buttonB, g.buttonX, g.buttonY, g.leftShoulder, g.rightShoulder,
+        g.leftThumbstickButton, g.rightThumbstickButton, g.dpad.left, g.dpad.right,
+        g.dpad.up, g.dpad.down, g.buttonMenu, g.buttonOptions,
+        c.physicalInputProfile.buttons[GCInputButtonShare], g.buttonHome
+    };
+    uint64_t generation = ++g_pad.generation;
+    uint32_t held = 0;
+    for (unsigned i = 0; i < 16; ++i) {
+        GCControllerButtonInput *button = buttons[i];
+        if (!button) continue;
+        uint32_t bit = 1u << i;
+        if (!enable) { button.pressedChangedHandler = nil; continue; }
+        if (button.isPressed) held |= bit;
+        button.pressedChangedHandler = ^(GCControllerButtonInput *sender, float value, BOOL down) {
+            (void)sender; (void)value;
+            if (generation == g_pad.generation) button_change(bit, down);
+        };
+    }
+    reset_edges(held);
+}
+
 static void pick_active_controller(void) {
     NSArray<GCController *> *list = [GCController controllers];
     for (GCController *c in list) {
@@ -38,7 +172,10 @@ static void pick_active_controller(void) {
                     // Emit one connected=0 frame so Blood clears stale holds/axes on direct pad swap.
                     g_pad.swapPendingDisconnect = YES;
                 }
+                watch_buttons(g_pad.active, NO);
                 g_pad.active = c;
+                c.handlerQueue = dispatch_get_main_queue();
+                watch_buttons(c, YES);
                 g_pad.justConnected = YES;
                 NSString *name = c.vendorName ? c.vendorName : @"Bluetooth Controller";
                 BOOL hasShare = NO;
@@ -57,19 +194,21 @@ static void pick_active_controller(void) {
     }
     if (g_pad.active) {
         fprintf(stderr, "bloodrave: Gamepad disconnected\n");
+        watch_buttons(g_pad.active, NO);
         g_pad.active = nil;
         g_pad.justConnected = NO;
-        g_pad.swapPendingDisconnect = NO;
+        g_pad.swapPendingDisconnect = YES;
     }
 }
 
 void vj_gamepad_start(void) {
     if (g_pad.started) return;
     @autoreleasepool {
+        watch_buttons(g_pad.active, NO);
         g_pad.active = nil;
         g_pad.connectObs = nil;
         g_pad.disconnectObs = nil;
-        g_pad.prevHeld = 0u;
+        reset_edges(0);
         g_pad.justConnected = NO;
         g_pad.started = YES;
 
@@ -81,14 +220,14 @@ void vj_gamepad_start(void) {
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         g_pad.connectObs = [nc addObserverForName:GCControllerDidConnectNotification
                                            object:nil
-                                            queue:nil
+                                            queue:NSOperationQueue.mainQueue
                                        usingBlock:^(NSNotification *note) {
             (void)note;
             pick_active_controller();
         }];
         g_pad.disconnectObs = [nc addObserverForName:GCControllerDidDisconnectNotification
                                               object:nil
-                                               queue:nil
+                                               queue:NSOperationQueue.mainQueue
                                           usingBlock:^(NSNotification *note) {
             (void)note;
             pick_active_controller();
@@ -117,6 +256,7 @@ void vj_gamepad_poll(
     io_input->pressed = 0u;
     io_input->released = 0u;
     io_input->connected = 0u;
+    io_input->modifiers = 0u;
 
     if (!g_pad.started) return;
 
@@ -126,18 +266,10 @@ void vj_gamepad_poll(
         }
         if (g_pad.swapPendingDisconnect) {
             g_pad.swapPendingDisconnect = NO;
-            if (g_pad.prevHeld != 0u) {
-                io_input->released = g_pad.prevHeld;
-                g_pad.prevHeld = 0u;
-            }
             return;
         }
         GCController *ctrl = g_pad.active;
         if (!ctrl || !ctrl.extendedGamepad) {
-            if (g_pad.prevHeld != 0u) {
-                io_input->released = g_pad.prevHeld;
-                g_pad.prevHeld = 0u;
-            }
             return;
         }
         GCExtendedGamepad *gp = ctrl.extendedGamepad;
@@ -158,45 +290,13 @@ void vj_gamepad_poll(
         io_input->lt = clampf_unit(gp.leftTrigger.value, 0.0f, 1.0f);
         io_input->rt = clampf_unit(gp.rightTrigger.value, 0.0f, 1.0f);
 
-        // Raw button bitmask (bits 0..15)
-        uint32_t held = 0u;
-        if (gp.buttonA.isPressed) held |= VJ_BTN_A;
-        if (gp.buttonB.isPressed) held |= VJ_BTN_B;
-        if (gp.buttonX.isPressed) held |= VJ_BTN_X;
-        if (gp.buttonY.isPressed) held |= VJ_BTN_Y;
-        if (gp.leftShoulder.isPressed) held |= VJ_BTN_LB;
-        if (gp.rightShoulder.isPressed) held |= VJ_BTN_RB;
-        if (gp.leftThumbstickButton && gp.leftThumbstickButton.isPressed) held |= VJ_BTN_L3;
-        if (gp.rightThumbstickButton && gp.rightThumbstickButton.isPressed) held |= VJ_BTN_R3;
-        if (gp.dpad.left.isPressed) held |= VJ_BTN_DPAD_LEFT;
-        if (gp.dpad.right.isPressed) held |= VJ_BTN_DPAD_RIGHT;
-        if (gp.dpad.up.isPressed) held |= VJ_BTN_DPAD_UP;
-        if (gp.dpad.down.isPressed) held |= VJ_BTN_DPAD_DOWN;
-        if (gp.buttonMenu.isPressed) held |= VJ_BTN_MENU;
-        if (gp.buttonOptions && gp.buttonOptions.isPressed) held |= VJ_BTN_VIEW;
-
-        if (@available(macOS 12.0, *)) {
-            GCControllerButtonInput *shareBtn = ctrl.physicalInputProfile.buttons[GCInputButtonShare];
-            if (shareBtn && shareBtn.isPressed) held |= VJ_BTN_SHARE;
-        }
-        if (@available(macOS 11.0, *)) {
-            if (gp.buttonHome && gp.buttonHome.isPressed) held |= VJ_BTN_GUIDE;
-        }
-
-        // Reconnect neutral: adopt current held state without firing stale pressed edges.
         if (g_pad.justConnected) {
             g_pad.justConnected = NO;
-            g_pad.prevHeld = held;
-            io_input->held = held;
-            io_input->pressed = 0u;
-            io_input->released = 0u;
-            return;
+            // First snapshot is always neutral for actions, including held keys.
+            reset_edges(edges.held);
         }
-
-        io_input->held = held;
-        io_input->pressed = held & ~g_pad.prevHeld;
-        io_input->released = g_pad.prevHeld & ~held;
-        g_pad.prevHeld = held;
+        if (io_input->flags & VJ_DROP_CANCEL) reset_edges(edges.held);
+        read_edges(io_input);
     }
 }
 
@@ -209,8 +309,9 @@ void vj_gamepad_stop(void) {
         if (g_pad.disconnectObs) [nc removeObserver:g_pad.disconnectObs];
         g_pad.connectObs = nil;
         g_pad.disconnectObs = nil;
+        watch_buttons(g_pad.active, NO);
         g_pad.active = nil;
-        g_pad.prevHeld = 0u;
+        reset_edges(0);
         g_pad.justConnected = NO;
         g_pad.swapPendingDisconnect = NO;
         g_pad.started = NO;

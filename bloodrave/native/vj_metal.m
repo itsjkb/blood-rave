@@ -21,8 +21,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define VJ_PARTICLE_COUNT 16384u
-
 typedef struct VjParticle {
     float pos[4];
     float vel[4];
@@ -31,6 +29,8 @@ typedef struct VjParticle {
 // --- Custom Metal NSView capturing keyboard + mouse/trackpad interaction cleanly ---
 @interface VjMetalView : NSView
 @property (nonatomic, assign) VjInput pendingInput;
+@property (nonatomic, assign) BOOL learning;
+- (void)guideCommand:(uint32_t)flag;
 @property (nonatomic, assign) float pointerX;
 @property (nonatomic, assign) float pointerY;
 @property (nonatomic, assign) BOOL pointerInside;
@@ -125,7 +125,19 @@ typedef struct VjParticle {
         _pendingInput.flags = (_pendingInput.flags & ~VJ_STAGE_HELD) | VJ_STAGE_UP;
 }
 
+static uint32_t faceKey(NSEvent *event) {
+    NSString *key = event.charactersIgnoringModifiers.lowercaseString;
+    if ([key isEqualToString:@"d"]) return VJ_BTN_B;
+    if ([key isEqualToString:@"s"]) return VJ_BTN_X;
+    if ([key isEqualToString:@"a"]) return VJ_BTN_Y;
+    return 0;
+}
+
 - (void)keyUp:(NSEvent *)event {
+    if (faceKey(event)) {
+        _pendingInput.key_faces &= ~(faceKey(event) << 4);
+        return;
+    }
     if (event.keyCode == 49 || [event.charactersIgnoringModifiers isEqualToString:@" "]) {
         if (_pendingInput.flags & VJ_SPACE_HELD)
             _pendingInput.flags = (_pendingInput.flags & ~VJ_SPACE_HELD) | VJ_SPACE_UP;
@@ -137,6 +149,7 @@ typedef struct VjParticle {
 - (void)cancelDrop {
     _pendingInput.flags &= ~(VJ_SPACE_DOWN | VJ_SPACE_HELD | VJ_SPACE_UP |
                              VJ_STAGE_DOWN | VJ_STAGE_HELD | VJ_STAGE_UP);
+    _pendingInput.key_faces = 0;
     _pendingInput.flags |= VJ_DROP_CANCEL;
     _pendingInput.drop_trigger = 0;
 }
@@ -145,7 +158,8 @@ typedef struct VjParticle {
     VjInput cur = _pendingInput;
     _pendingInput = (VjInput){
         .scene_key = -1,
-        .flags = cur.flags & (VJ_SPACE_HELD | VJ_STAGE_HELD)
+        .flags = cur.flags & (VJ_SPACE_HELD | VJ_STAGE_HELD),
+        .key_faces = cur.key_faces & 0xf0u
     };
     return cur;
 }
@@ -154,17 +168,43 @@ typedef struct VjParticle {
     _pendingInput.scroll_dy += (float)event.scrollingDeltaY;
 }
 
+- (void)guideCommand:(uint32_t)flag {
+    _pendingInput.flags |= flag;
+    [self.window makeFirstResponder:self];
+}
+- (void)learn:(id)sender { (void)sender; [self guideCommand:VJ_LEARN]; }
+- (void)assist:(id)sender { (void)sender; [self guideCommand:VJ_ASSIST]; }
+
 - (void)keyDown:(NSEvent *)event {
     if (event.isARepeat) return; // Ignore auto-repeat so held keys never double-fire or restart mood ramps (B6).
     NSString *chars = [[event charactersIgnoringModifiers] lowercaseString];
     if (chars.length == 0) return;
     unichar ch = [chars characterAtIndex:0];
 
-    if (event.keyCode == 53 || ch == 'q') {
+    if (event.keyCode == 53 && self.learning) {
+        _pendingInput.flags |= VJ_LEAVE;
+    } else if (event.keyCode == 53 || ch == 'q') {
         _pendingInput.quit = 1;
-    } else if (event.keyCode == 123 || ch == '[') { // Left arrow or [
+    } else if (faceKey(event)) {
+        uint32_t face = faceKey(event);
+        _pendingInput.key_faces |= face | (face << 4);
+    } else if (ch == 'o') {
+        _pendingInput.flags |= VJ_SETTINGS;
+    } else if (self.learning && (event.keyCode == 126 || event.keyCode == 125)) {
+        _pendingInput.flags |= event.keyCode == 126 ? VJ_PREV_ROW : VJ_NEXT_ROW;
+    } else if (ch == 'g') {
+        _pendingInput.flags |= VJ_LEARN;
+    } else if (ch == 'j') {
+        _pendingInput.flags |= VJ_ASSIST;
+    } else if (self.learning && (event.keyCode == 36 || event.keyCode == 76)) {
+        _pendingInput.flags |= VJ_ACCEPT;
+    } else if (event.keyCode == 123) {
+        _pendingInput.flags |= VJ_PREVIOUS;
+    } else if (event.keyCode == 124) {
+        _pendingInput.flags |= VJ_NEXT;
+    } else if (ch == '[') { // Left arrow or [
         _pendingInput.flags |= 32u; // prev_scene
-    } else if (event.keyCode == 124 || ch == ']') { // Right arrow or ]
+    } else if (ch == ']') { // Right arrow or ]
         _pendingInput.flags |= 64u; // next_scene
     } else if (ch == 'f') {
         _pendingInput.fullscreen_toggled = 1;
@@ -281,6 +321,8 @@ typedef struct VjParticle {
 }
 @end
 
+#import "vj_guidance.h"
+
 // --- Metal Renderer + HUD State ---
 static struct {
     NSWindow *window;
@@ -288,6 +330,11 @@ static struct {
     VjWindowDelegate *delegate;
     CAMetalLayer *layer;
     NSVisualEffectView *hudBar;
+    VjGuidanceView *guidance;
+    VjButtonView *buttons;
+    NSUserDefaults *preferences;
+    NSButton *assistBtn;
+    BOOL invited;
     NSTextField *audioLabel;
     NSTextField *moodEnergyLabel;
     NSTextField *sceneLabel;
@@ -332,8 +379,9 @@ static struct {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
     id<MTLComputePipelineState> particleCompute;
-    id<MTLRenderPipelineState> raymarchPipe;
+    id<MTLRenderPipelineState> raymarchPipe, pressurePipe;
     id<MTLRenderPipelineState> particlePipe;
+    id<MTLRenderPipelineState> wakePipe;
     id<MTLRenderPipelineState> compositePipe;
     id<MTLRenderPipelineState> recordPipe;
     id<MTLBuffer> particleBuf;
@@ -936,7 +984,7 @@ static void build_hud_overlay(VjMetalView *parent) {
     g_vj.sceneLabel      = make_hud_label(monoBold,  [NSColor colorWithWhite:0.96 alpha:1.0], NSTextAlignmentCenter);
     g_vj.perfLabel       = make_hud_label(monoMed,   [NSColor colorWithWhite:0.74 alpha:1.0], NSTextAlignmentRight);
     g_vj.hintLabel       = make_hud_label(hintFont,  [NSColor colorWithWhite:0.65 alpha:1.0], NSTextAlignmentCenter);
-    g_vj.hintLabel.stringValue = @"Shift+1–4 Mood · [←/→] World · [K] Kaleido · [X] Mirror · [T] Tile · [W] Warp · [N] Edge · [V] Strobe · [Z] ClrFX · [R] Rec · [H] Hide";
+    g_vj.hintLabel.stringValue = @"Space Drop · D Pulse · S Scatter · A Color · Hold View for controls · [O] Settings · [R] Rec · [H] Hide";
 
     NSStackView *topRow = [NSStackView stackViewWithViews:@[g_vj.audioLabel, g_vj.moodEnergyLabel, g_vj.sceneLabel, g_vj.perfLabel]];
     topRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
@@ -1004,7 +1052,13 @@ static void build_hud_overlay(VjMetalView *parent) {
     btnRow.alignment = NSLayoutAttributeCenterY;
     btnRow.translatesAutoresizingMaskIntoConstraints = NO;
 
-    NSStackView *col = [NSStackView stackViewWithViews:@[topRow, sceneRow, btnRow, g_vj.hintLabel]];
+    g_vj.assistBtn = make_hud_btn(@"[J] Off", parent, @selector(assist:));
+    NSStackView *help = [NSStackView stackViewWithViews:@[
+        make_hud_btn(@"[G] Learn", parent, @selector(learn:)), g_vj.assistBtn, g_vj.hintLabel
+    ]];
+    help.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    help.spacing = 12;
+    NSStackView *col = [NSStackView stackViewWithViews:@[topRow, sceneRow, btnRow, help]];
     col.orientation = NSUserInterfaceLayoutOrientationVertical;
     col.spacing = 6.0;
     col.alignment = NSLayoutAttributeCenterX;
@@ -1310,6 +1364,9 @@ int32_t vj_open_window(uint32_t w, uint32_t h, uint32_t fullscreen) {
         rmDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
         g_vj.raymarchPipe = [g_vj.device newRenderPipelineStateWithDescriptor:rmDesc error:&err];
         if (!g_vj.raymarchPipe) return -4;
+        rmDesc.fragmentFunction = [lib newFunctionWithName:@"pressure_fs"];
+        g_vj.pressurePipe = [g_vj.device newRenderPipelineStateWithDescriptor:rmDesc error:&err];
+        if (!g_vj.pressurePipe) return -4;
 
         MTLRenderPipelineDescriptor *ptDesc = [[MTLRenderPipelineDescriptor alloc] init];
         ptDesc.vertexFunction = [lib newFunctionWithName:@"particle_vs"];
@@ -1324,6 +1381,10 @@ int32_t vj_open_window(uint32_t w, uint32_t h, uint32_t fullscreen) {
         ptDesc.colorAttachments[0].alphaBlendOperation = MTLBlendOperationAdd;
         g_vj.particlePipe = [g_vj.device newRenderPipelineStateWithDescriptor:ptDesc error:&err];
         if (!g_vj.particlePipe) return -5;
+        // Keep the feathered profile out of the base particle shader.
+        ptDesc.fragmentFunction = [lib newFunctionWithName:@"wake_fs"];
+        g_vj.wakePipe = [g_vj.device newRenderPipelineStateWithDescriptor:ptDesc error:&err];
+        if (!g_vj.wakePipe) return -5;
 
         MTLRenderPipelineDescriptor *cpDesc = [[MTLRenderPipelineDescriptor alloc] init];
         cpDesc.vertexFunction = [lib newFunctionWithName:@"fullscreen_vs"];
@@ -1352,9 +1413,10 @@ int32_t vj_open_window(uint32_t w, uint32_t h, uint32_t fullscreen) {
             return -7;
         }
 
-        g_vj.particleBuf = [g_vj.device newBufferWithLength:sizeof(VjParticle) * VJ_PARTICLE_COUNT
+        g_vj.particleBuf = [g_vj.device newBufferWithLength:sizeof(VjParticle) * VJ_TOTAL_PARTICLES
                                                     options:MTLResourceStorageModeShared];
         VjParticle *pts = (VjParticle *)g_vj.particleBuf.contents;
+        memset(pts + VJ_PARTICLE_COUNT, 0, sizeof(VjParticle) * VJ_SHED_COUNT);
         uint32_t rng = 0x9E3779B9u;
         for (uint32_t i = 0; i < VJ_PARTICLE_COUNT; i++) {
             rng = rng * 1664525u + 1013904223u;
@@ -1397,6 +1459,16 @@ int32_t vj_open_window(uint32_t w, uint32_t h, uint32_t fullscreen) {
         g_vj.view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         g_vj.window.contentView = g_vj.view;
         build_hud_overlay(g_vj.view);
+        g_vj.guidance = [[VjGuidanceView alloc] initWithFrame:NSZeroRect];
+        g_vj.guidance.wantsLayer = YES;
+        [g_vj.view addSubview:g_vj.guidance];
+        g_vj.buttons = [[VjButtonView alloc] initWithFrame:NSZeroRect];
+        g_vj.buttons.wantsLayer = YES;
+        g_vj.buttons.hidden = YES;
+        [g_vj.view addSubview:g_vj.buttons];
+        NSString *suite = NSProcessInfo.processInfo.environment[@"BLOODRAVE_PRACTICE_SUITE"];
+        g_vj.preferences = [[NSUserDefaults alloc] initWithSuiteName:suite.length ? suite : @"app.bloodrave.practice"];
+        g_vj.invited = [g_vj.preferences boolForKey:@"invited23"];
 
         g_vj.layer = (CAMetalLayer *)g_vj.view.layer;
         g_vj.layer.device = g_vj.device;
@@ -1473,8 +1545,8 @@ int32_t vj_poll_events(VjInput *out) {
                                            inMode:NSDefaultRunLoopMode
                                           dequeue:YES]) != nil) {
             // AppKit can otherwise route a modified key-up to a menu or another responder.
-            if (ev.type == NSEventTypeKeyUp && ev.keyCode == 49 &&
-                (g_vj.view.pendingInput.flags & VJ_SPACE_HELD)) {
+            if (ev.type == NSEventTypeKeyUp && (faceKey(ev) || (ev.keyCode == 49 &&
+                (g_vj.view.pendingInput.flags & VJ_SPACE_HELD)))) {
                 [g_vj.view keyUp:ev];
             } else {
                 [NSApp sendEvent:ev];
@@ -1555,8 +1627,25 @@ int32_t vj_poll_events(VjInput *out) {
                 vj_rec_start((__bridge void *)g_vj.device, pw, ph, outPath, sizeof(outPath));
             }
         }
+        if (g_vj.invited) cur.flags |= VJ_INVITED;
+        if (vj_rec_is_active()) cur.flags |= VJ_CAPTURING;
         *out = cur;
         return cur.quit ? 0 : 1;
+    }
+}
+
+void vj_present_cue(const VjCue *cue) {
+    @autoreleasepool {
+        g_vj.view.learning = cue->lesson != 0 || VJ_PANEL(*cue);
+        [g_vj.buttons present:*cue at:CACurrentMediaTime()];
+        if (cue->marks & VJ_PAD_STRIKE) {
+            vj_gamepad_feedback(VJ_STRIKES(*cue), (cue->marks & VJ_VIBRATE) != 0);
+        }
+        if ((cue->marks & 2u) && !g_vj.invited) {
+            [g_vj.preferences setBool:YES forKey:@"invited23"];
+            g_vj.invited = YES;
+        }
+        [g_vj.guidance present:*cue];
     }
 }
 
@@ -1578,6 +1667,10 @@ int32_t vj_render_frame(const VjFrame *frame) {
         float headroom = current_edr_headroom();
         g_vj.edrHeadroom = headroom;
         update_hud_text(&u);
+        if (u.hud_visible) {
+            g_vj.assistBtn.title = [@"[J] " stringByAppendingString:cueMode(g_vj.guidance.cue.mode)];
+        }
+        [g_vj.guidance positionAbove:g_vj.hudBar];
 
         double frameNow = CACurrentMediaTime();
         if (g_vj.lastFrameHostTime > 0.0) {
@@ -1613,20 +1706,21 @@ int32_t vj_render_frame(const VjFrame *frame) {
 
         id<MTLCommandBuffer> cb = [g_vj.queue commandBuffer];
 
-        // PASS 1: 16,384 GPU compute particles
+        // PASS 1: Base particles plus a bounded pool for X
         {
             id<MTLComputeCommandEncoder> comp = [cb computeCommandEncoder];
             [comp setComputePipelineState:g_vj.particleCompute];
             [comp setBuffer:g_vj.particleBuf offset:0 atIndex:0];
             [comp setBytes:&u length:sizeof(VjFrame) atIndex:1];
-            MTLSize grid = MTLSizeMake(VJ_PARTICLE_COUNT, 1, 1);
+            [comp setTexture:g_vj.hdrTex[prevIdx] atIndex:0];
+            MTLSize grid = MTLSizeMake(VJ_TOTAL_PARTICLES, 1, 1);
             NSUInteger tgSize = g_vj.particleCompute.maxTotalThreadsPerThreadgroup;
             if (tgSize > 256) tgSize = 256;
             [comp dispatchThreads:grid threadsPerThreadgroup:MTLSizeMake(tgSize, 1, 1)];
             [comp endEncoding];
         }
 
-        // PASS 2 + 3: HDR Raymarch + Temporal Feedback + Additive 16,384 Particles
+        // PASS 2 + 3: HDR Raymarch + Temporal Feedback + Additive Particles
         {
             VjFrame uHdr = u;
             uHdr.width = (float)g_vj.hdrTex[currIdx].width;
@@ -1637,7 +1731,7 @@ int32_t vj_render_frame(const VjFrame *frame) {
             rp.colorAttachments[0].storeAction = MTLStoreActionStore;
 
             id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-            [enc setRenderPipelineState:g_vj.raymarchPipe];
+            [enc setRenderPipelineState:vj_pressure_active(&uHdr) ? g_vj.pressurePipe : g_vj.raymarchPipe];
             [enc setFragmentBytes:&uHdr length:sizeof(VjFrame) atIndex:0];
             [enc setFragmentTexture:g_vj.hdrTex[prevIdx] atIndex:0];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
@@ -1646,6 +1740,10 @@ int32_t vj_render_frame(const VjFrame *frame) {
             [enc setVertexBuffer:g_vj.particleBuf offset:0 atIndex:0];
             [enc setVertexBytes:&uHdr length:sizeof(VjFrame) atIndex:1];
             [enc drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:VJ_PARTICLE_COUNT];
+            if (u.particle_accent > 0 && u.blackout < .999f) {
+                [enc setRenderPipelineState:g_vj.wakePipe];
+                [enc drawPrimitives:MTLPrimitiveTypePoint vertexStart:VJ_PARTICLE_COUNT vertexCount:VJ_SHED_COUNT];
+            }
             [enc endEncoding];
         }
 
@@ -1743,6 +1841,10 @@ void vj_close_window(void) {
         if (g_vj.screenParamsObs) { [nc removeObserver:g_vj.screenParamsObs]; g_vj.screenParamsObs = nil; }
         g_vj.ready = NO;
         g_vj.hudBar = nil;
+        g_vj.guidance = nil;
+        g_vj.buttons = nil;
+        g_vj.preferences = nil;
+        g_vj.assistBtn = nil;
         g_vj.audioLabel = nil;
         g_vj.moodEnergyLabel = nil;
         g_vj.sceneLabel = nil;
@@ -1774,8 +1876,10 @@ void vj_close_window(void) {
         g_vj.particleBuf = nil;
         g_vj.recordPipe = nil;
         g_vj.compositePipe = nil;
+        g_vj.wakePipe = nil;
         g_vj.particlePipe = nil;
         g_vj.raymarchPipe = nil;
+        g_vj.pressurePipe = nil;
         g_vj.particleCompute = nil;
         g_vj.queue = nil;
         g_vj.device = nil;

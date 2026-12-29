@@ -35,6 +35,8 @@ blood check && blood test && blood lint && blood build -o ./bloodrave
 
 The app starts windowed in Tulum Jungle at 1.00× energy with Auto-VJ on and the panel hidden. The display stays awake during playback. The fullscreen cursor hides after two seconds of inactivity.
 
+An optional invitation appears once. Start playing to dismiss it, or wait eight seconds. Press **G** or hold **Menu**, release it and select **Learn the gestures** with **A** to learn or replay at any time.
+
 <details>
 <summary>Building after a Metal shader edit</summary>
 
@@ -80,12 +82,14 @@ A **world** sets the geometry. A **mood** changes how it moves and catches the l
 
 *Screenshots captured offscreen from the Metal renderer with simulated audio. The opening image shows Eclipse in Berghain Industrial.*
 
-| Mood | Keyboard | Pad (hold `X` first) | Look | Camera | Beat response |
-|---|---|---|---|---|---|
-| **Tulum Jungle** (default) | `Shift+1` | D-pad up | Jade and amber, branching organic pulses | 0.65× | 0.75× |
-| **Velvet Lounge** | `Shift+2` | D-pad left | Plum and copper, soft haze, long trails | 0.35× | 0.45× |
-| **Vegas Club** | `Shift+3` | D-pad right | Cyan and magenta, rising laser fans, wide drops | 1.15× | 1.20× |
-| **Berghain Industrial** | `Shift+4` | D-pad down | Steel and black, red slits, tight kick-driven geometry | 0.85× | 1.10× |
+On the D-pad, **up** advances through these moods in order. **Down** goes back. Both directions wrap.
+
+| Mood | Keyboard | Look | Camera | Beat response |
+|---|---|---|---|---|
+| **Tulum Jungle** (default) | `Shift+1` | Jade and amber, branching organic pulses | 0.65× | 0.75× |
+| **Velvet Lounge** | `Shift+2` | Plum and copper, soft haze, long trails | 0.35× | 0.45× |
+| **Vegas Club** | `Shift+3` | Cyan and magenta, rising laser fans, wide drops | 1.15× | 1.20× |
+| **Berghain Industrial** | `Shift+4` | Steel and black, red slits, tight kick-driven geometry | 0.85× | 1.10× |
 
 A mood change blends over four beats (2 s without a tempo). Choosing another mood mid-blend continues from the current look. It keeps your world, palette, FX, recording and Auto/manual state.
 
@@ -110,42 +114,83 @@ Stops: **0.40 · 0.55 · 0.70 · 0.85 · 1.00 · 1.20 · 1.45 · 1.80 · 2.20×*
 - It stays put across moods, worlds, Auto-VJ and pad reconnects.
 - The panel (`H`) shows the current mood and multiplier.
 
+## Playing a drop
+
+Tap **A**, **Space** or the stage. With a steady pulse, releasing on a beat pushes the camera forward. Try halfway between beats for a sideways sweep. When the tempo is unclear, the drop follows your release freely. Every hit starts immediately.
+
+Try eight quick taps, then give the next hit some room. One tap per beat stays strong. Rapid taps gradually get smaller, and four beats of space bring the full impact back. You can spend that time holding a charge. With no tempo, a full charge takes two seconds.
+
+| Gesture | Try it |
+|---|---|
+| Reveal | Hold A, squeeze LT past halfway, then ease LT open as you release A. Full LT keeps the stage black. |
+| Overdrive | Hold RT through the release to stretch the particles into trails. |
+| Color Burst | Overlap A and Y, then release A to send color outward. On the keyboard hold Space and tap A. |
+
+Stack all three for one impact. Y is temporary. To keep a new palette, use View + up/down or press P during the hold. That choice survives cancellation and supplies the burst color.
+
+### Practice and Performance Assist
+
+Press **G**, choose **Learn** in the H panel, or hold **Menu**, release it and tap **A**. The lessons run over the live scene. Use D-pad left/right or the arrow keys to repeat or skip, and Menu, G or Esc to leave. You can also click the navigation labels. With no music, press D-pad up or M when the synth is offered. For keyboard practice, press Return to watch the LT and RT demos.
+
+Read the large instruction to see what to do next. The line above it names what you just did or suggests one thing to try again. For example, if you release A and RT together, you’ll see “Keep RT held through release.” A small label shows the controls you’re holding.
+
+If the window loses focus or the controller disconnects, you keep your place. The current hold or demo is cancelled. Skipping or repeating a lesson also clears held voices until a fresh press. Start again with a fresh press, or continue on the keyboard. LT keeps dimming the stage through lesson changes and focus loss while the pad stays connected. After reconnecting, release held controls before using them again.
+
+At the end, press A or Return to continue with Guided, or right to play freely. Outside practice, **J**, **Performance Assist** in settings or the H panel cycles through four modes. Each launch starts with **Off**.
+
+| Mode | What to watch |
+|---|---|
+| Off | Just the stage |
+| Pulse | Follow the beat dots toward the fixed line. |
+| Guided | Follow one suggestion at a time. Kicks favor A, snares favor B, high percussion favors X and sustained mids favor Y. |
+| Conductor | Follow short phrases with trigger pressure, holds, steering or zoom. Leave space between phrases. |
+
+In Guided and Conductor, **Your input** marks where you played. Left of the line means early, right means late. For a tap, release A on the line or press B, X or Y on the line. Start a hold on the line and release at the diamond. A charges for four beats. Other holds last two.
+
+The dot shows trigger pressure and the notch marks the target. Aim for 75% RT or 60% LT. Release A first, then RT. With X or Y, release RT together with the button. Ease LT open as you let go. Follow stick arrows and return to center at the diamond. Keyboard prompts skip analog gestures.
+
+You can turn on Guided with **J** and play the first cue on **A**, or start with the controller and play on **Space**. The target stays in place. If you take over a Conductor hold on the keyboard, follow the diamond and leave out RT.
+
+Suggestions follow the current pulse. Ignore them freely or switch modes during a hold. They fade when timing becomes uncertain. Lessons, prompts and the operator panel stay out of recordings.
+
 ## Xbox controller
 
-Connect over Bluetooth or USB-C before or after launch. Sticks have a 15% radial dead zone.
+Connect over Bluetooth or USB-C before or after launch. Try one button at a time with the diamond off. Then hold two together. The face buttons respond on contact, sustain while held and ease away on release.
 
-| Input | Action |
+| Button | Action | Keyboard |
+|---|---|---|
+| A | Pull two folds of light together, then drop on release. Hold for up to four beats. | Space or stage click |
+| B | Send a warm pulse along the surfaces. | D |
+| X | Tap to shed pearly trails. Hold to keep them flowing. Jelly, Tunnel and Laser also light up locally. | S |
+| Y | Sweep a reflective color across the scene. Release to return to the selected palette. | A |
+
+| Control | Action |
 |---|---|
-| Left stick | Steer the camera |
-| Right stick left / right | Spin the camera (up to 180°/s) |
-| Right stick up / down | Zoom in to 1.8× / out to 0.65× while held |
-| `LT` | Dim to black (analog) |
-| `RT` | Add bloom and particle force while held |
-| `A` | Tap for a drop or hold to charge and release on the beat |
-| `B` | Next palette |
-| `X` (tap and release) | Next color spread |
-| `Y` | Resume Auto-VJ (eases in over one beat) |
-| `LB` / `RB` | Energy down / up |
-| D-pad left / right / up / down | Cycle mirror / kaleidoscope / tile / warp |
-| `L3` (click and release) | Recenter camera, roll and zoom |
-| `R3` | Toggle neon edges |
-| Menu | Clear stacked FX |
-| View | Particle pulse |
-| Share | Invert once |
-| Guide | Fire a drop |
+| Left stick | Steer. Both sticks have a 15% radial dead zone with finer movement near center. |
+| Right stick left/right | Roll up to 180°/s |
+| Right stick up/down | Zoom between 0.65× and 1.80× |
+| LT | Contract, slow and dim the scene all the way to black |
+| RT | Expand, speed up, increase bloom and push particles |
+| LB / RB | Energy down / up. Both reset to 1.00×. |
+| D-pad left/right | Previous / next world, switching to manual |
+| D-pad up/down | Next / previous mood |
+| View + up/down | Next / previous palette |
+| View + left/right | Previous / next spread |
+| Menu + left/right/up/down | Mirror / kaleidoscope / tile / warp |
+| L3 on release / R3 | Recenter / toggle neon edges |
+| Tap View / tap Menu | Resume Auto over one beat / clear stacked FX |
+| Hold View / hold Menu | Show controls / open settings |
+| Share / Guide, where available | Invert once / instant drop |
 
-### Chords
+Try holding both triggers partway, then opening LT first to expand or RT first to contract. Full LT always blacks out the stage. A quick LT release gives a rebound. After L3, return each deflected stick to center before steering or zooming again.
 
-Hold the modifier **first**, then press the second button. A chord suppresses the normal action of both.
+Press the center button first for a shortcut. Even if the card opens after **450 ms**, keep holding that button and press the D-pad. The shortcut closes the card and cancels the tap. To use settings instead, release Menu first, choose with up/down and select with A. Tap Menu to close.
 
-| Chord | Action |
-|---|---|
-| Hold `X` + `LB` / `RB` | Previous / next world (switches to manual) |
-| Hold `X` + D-pad | Select mood (table above) |
-| Hold `L3` + `X` | Particle pulse (same as View) |
-| Hold `L3` + `B` | Invert once (same as Share) |
+**Settings** also opens with **O**. Use arrows and Return, then Esc to leave. It offers practice, Assist, a fading button diamond, short vibration on compatible controllers and **Invert once** for pads without Share. Both feedback options start on and can be switched off independently for this session. The diamond follows your input device and stays out of recordings.
 
-macOS may reserve Share and Guide. Use `L3`+`B` and `A` instead. Recording has no pad binding.
+Try **X** (keyboard **S**) in Jelly. Watch the bell light from within and the glow travel down the tendrils. In Tunnel, reflections skim the ribs and leave the recesses dark. In Laser, short shafts of light catch the drifting particles. Tap again to add trails while the first ones drift away.
+
+The old X modifier and L3+X / L3+B shortcuts are retired. Use A if Guide is reserved by macOS. Record with R or the operator panel.
 
 ## Keyboard and mouse
 
@@ -164,6 +209,9 @@ World keys follow this order.
 |---|---|
 | `F` | Toggle fullscreen |
 | `H` | Show / hide the operator panel |
+| `G` / `J` | Open or leave practice / cycle Performance Assist |
+| `O` | Open or close settings |
+| `D` / `S` / `A` | Surface pulse / pearly trails / temporary color |
 | `R` | Start / stop recording |
 | `Shift+1` – `Shift+4` | Jungle / Lounge / Club / Industrial |
 | `1`–`9`, `-`, `=`, `\` | Jump to worlds 1–12 (manual) |
@@ -182,7 +230,7 @@ World keys follow this order.
 | `B` | Latch blackout on / off |
 | `Space` or stage click | Tap for a drop or hold to charge and release on the beat |
 | Mouse move / scroll | Steer / energy (0.40×–2.20×) |
-| `Esc` or `Q` | Quit |
+| `Esc` or `Q` | Quit. Esc first closes an open lesson, control card or settings. |
 
 The panel also has buttons for most of these.
 
@@ -227,7 +275,7 @@ Run the app from the `bloodrave/` directory. Clips are saved relative to the cur
 
 ## Performance settings
 
-The Metal renderer draws raymarched worlds with 16,384 GPU particles. See the [visual design notes](DESIGN.md) for the lighting and movement of each mood.
+The Metal renderer draws raymarched worlds with 16,384 sound-reactive particles and a separate pool of up to 1,024 short trails for X. See the [visual design notes](DESIGN.md) for the lighting and movement of each mood.
 
 | Variable | Effect |
 |---|---|
@@ -244,8 +292,8 @@ For the five-minute 4K60 benchmark commands, see [`bloodrave/native/VALIDATION.m
 | Screen is black | Release `LT`, press `B` to unlatch blackout, and check you are not in Live Only during silence. |
 | Panel shows `SYNTH LOCKED` | Press `M` to return to Auto. |
 | Pad does nothing | Look for `Gamepad connected` in the terminal. Re-pair or replug, then release everything once. |
-| Share or Guide does nothing | Use `L3`+`B` or `A`. |
-| `X`+D-pad changes FX instead of mood | Hold `X` before pressing the D-pad. |
+| Share or Guide does nothing | Choose Invert once in settings or press A for a drop. |
+| D-pad shortcuts close settings | Release Menu before using the D-pad to navigate the card. |
 | Panel shows `SDR` on an HDR TV | Enable HDR for the display in macOS and on the TV. The terminal prints the detected headroom. |
 | Low frame rate | Lower `BLOODRAVE_RM_MAX_W`, clear FX, and compare with recording stopped. |
 | `R` seems ignored after stopping | The last clip is still saving. Wait for `SAVED` or `SAVE FAILED`, then press `R` again. |
@@ -258,6 +306,8 @@ Build, tests and offscreen GPU renders were checked on an Apple M4. The physical
 ## Releases
 
 [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md)
+
+The [v2.3.0 controller migration](CHANGELOG.md#controller-changes-for-v22-players) is a one-time exception to the major-version rule.
 
 Blood Rave uses [Semantic Versioning](https://semver.org/) from 1.0.0 onward. The version in [package.blood](bloodrave/package.blood) is the application version. The Blood toolchain has its own version.
 
