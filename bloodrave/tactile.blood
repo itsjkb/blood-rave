@@ -1,0 +1,163 @@
+// Center buttons reserve a tap until release. The D-pad remains a modifier
+// shortcut while its center is down, even after the help card appears.
+namespace bloodrave
+
+pub const SETTINGS: u32 = 1u32 << 29u32
+pub const PREV_ROW: u32 = 1u32 << 30u32
+pub const NEXT_ROW: u32 = 1u32 << 31u32
+priv const CENTERS: u32 = BTN_MENU | BTN_VIEW
+priv const DIRECTIONS: u32 = BTN_LEFT | BTN_RIGHT | BTN_UP | BTN_DOWN
+priv const FACES: u32 = BTN_A | BTN_B | BTN_X | BTN_Y
+
+@derive(Copy)
+pub struct Tactile {
+    pub center: u32 = 0u32
+    pub elapsed: f32 = 0.0
+    pub consumed: bool = false
+    pub dismiss: bool = false
+    pub panel: u32 = 0u32 // 1 controls, 2 settings
+    pub row: u32 = 0u32 // practice, assist, diamond, haptics, invert
+    pub diamond: bool = true
+    pub vibrate: bool = true
+    pub pressed: u32 = 0u32
+    pub held: u32 = 0u32
+    pub cancelled: bool = false
+    pub active_keys: u32 = 0u32
+    pub pad_press: u32 = 0u32
+}
+
+priv fn direct_pad(mut v: PerpetualVj, d: u32, center: u32) {
+    let x = d & (BTN_LEFT | BTN_RIGHT)
+    let y = d & (BTN_UP | BTN_DOWN)
+    let horizontal = x == BTN_LEFT || x == BTN_RIGHT
+    let vertical = y == BTN_UP || y == BTN_DOWN
+    if center == BTN_VIEW {
+        if horizontal {
+            v.color_spread = (v.color_spread + (if x == BTN_LEFT { 3u32 } else { 1u32 })) % 4u32
+        }
+        if vertical {
+            let offset = if y == BTN_UP { 1u32 } else { PALETTE_COUNT - 1u32 }
+            begin_palette_morph(mut v, (current_palette_target(v) + offset) % PALETTE_COUNT, 2.5)
+        }
+    } else if center == BTN_MENU {
+        if x == BTN_LEFT { v.fx_mirror = (v.fx_mirror + 1u32) % 3u32 }
+        if x == BTN_RIGHT { v.fx_kaleido = (v.fx_kaleido + 1u32) % 4u32 }
+        if y == BTN_UP { v.fx_tile = (v.fx_tile + 1u32) % 3u32 }
+        if y == BTN_DOWN { v.fx_warp = (v.fx_warp + 1u32) % 4u32 }
+    } else if center == 0u32 {
+        if horizontal {
+            let offset = if x == BTN_RIGHT { 1u32 } else { SCENE_COUNT - 1u32 }
+            enter_manual_scene(mut v, (current_scene_target(v) + offset) % SCENE_COUNT)
+        }
+        if vertical {
+            let offset = if y == BTN_UP { 1u32 } else { MOOD_COUNT - 1u32 }
+            request_mood(mut v, (v.mood_target + offset) % MOOD_COUNT)
+        }
+    }
+}
+
+priv fn route_centers(mut v: PerpetualVj, mut p: VjInput, pressed: u32, cancel: bool) {
+    let t = v.touch
+    if cancel || v.practice.lesson != 0u32 {
+        t.center = 0u32
+        t.panel = 0u32
+        v.touch = t
+        return
+    }
+    let fresh = pressed & CENTERS
+    let d = pressed & DIRECTIONS
+    let opened = t.panel
+    if fresh != 0u32 {
+        t.center |= fresh
+        t.elapsed = 0.0
+        t.dismiss = opened != 0u32
+        t.consumed = t.center == CENTERS
+        t.panel = 0u32
+    } else if t.center != 0u32 {
+        t.elapsed += clamp_f32(p.dt_sec, 0.0, 0.1)
+    }
+    if t.center != 0u32 {
+        // Modifiers are captured at each direction edge, including chords
+        // whose two releases both precede the next frame.
+        let known = (p.modifiers >> 8u32) & DIRECTIONS
+        let view = if (t.center & BTN_VIEW) != 0u32 { d & (p.modifiers | ~known) } else { 0u32 }
+        let menu = if (t.center & BTN_MENU) != 0u32 { d & ((p.modifiers >> 4u32) | ~known) } else { 0u32 }
+        if d != 0u32 {
+            direct_pad(mut v, view & ~menu, BTN_VIEW)
+            direct_pad(mut v, menu & ~view, BTN_MENU)
+            direct_pad(mut v, d & ~(view | menu), 0u32)
+            t.panel = 0u32
+            t.consumed = true
+            p.pressed &= ~DIRECTIONS
+        } else if !t.consumed && t.elapsed >= 0.44999 {
+            t.panel = if t.center == BTN_VIEW { 1u32 } else { 2u32 }
+            t.row = 0u32
+            t.consumed = true
+        }
+        if (p.released & t.center) != 0u32 {
+            if !t.consumed && !t.dismiss {
+                if t.center == BTN_VIEW { resume_auto_vj(mut v) }
+                if t.center == BTN_MENU { clear_all_fx(mut v) }
+            }
+            t.center &= p.held
+            t.consumed = true
+        }
+    }
+    if (p.flags & SETTINGS) != 0u32 {
+        t.panel = if t.panel == 2u32 { 0u32 } else { 2u32 }
+        t.row = 0u32
+    }
+    if (p.flags & (LEAVE | LEARN | ASSIST)) != 0u32 { t.panel = 0u32 }
+    if t.panel == 2u32 || opened == 2u32 {
+        let accept = (pressed & BTN_A) != 0u32 || (p.flags & ACCEPT) != 0u32
+        p.pressed &= ~(DIRECTIONS | FACES)
+        p.flags &= ~(PREVIOUS | NEXT)
+        v.pad_stale_held_mask |= p.held & FACES
+        if t.panel == 2u32 && t.center == 0u32 {
+            if (d & BTN_UP) != 0u32 || (p.flags & PREV_ROW) != 0u32 { t.row = (t.row + 4u32) % 5u32 }
+            if (d & BTN_DOWN) != 0u32 || (p.flags & NEXT_ROW) != 0u32 { t.row = (t.row + 1u32) % 5u32 }
+            if accept {
+                if t.row == 0u32 { p.flags |= LEARN }
+                if t.row == 1u32 { p.flags |= ASSIST }
+                if t.row == 2u32 { t.diamond = !t.diamond }
+                if t.row == 3u32 { t.vibrate = !t.vibrate }
+                if t.row == 4u32 { v.invert_pulse = 1.0 }
+                if t.row != 2u32 && t.row != 3u32 { t.panel = 0u32 }
+            }
+        }
+    }
+    v.touch = t
+}
+
+priv fn read_faces(mut t: Tactile, p: VjInput, ready: u32, cancel: bool) {
+    t.cancelled = cancel
+    t.pad_press = if cancel { 0u32 } else { p.pressed & ready }
+    t.pressed = if cancel { 0u32 } else { t.pad_press | (p.key_faces & FACES) }
+    // A held key only sustains a press admitted since the last cancellation.
+    // Another device may play that same voice while the old key is still down.
+    let keys = (p.key_faces >> 4u32) & FACES
+    t.active_keys = if cancel { 0u32 } else { keys & (t.active_keys | p.key_faces) }
+    t.held = if cancel { 0u32 } else { (p.held & ready) | t.active_keys }
+}
+
+// Attack is keyed directly by the edge. A retrigger restarts the motion,
+// even when the previous peak, a kick or a roll is still saturated.
+@derive(Copy)
+pub struct Envelope {
+    pub amount: f32 = 0.0
+    pub age: f32 = 0.0
+}
+
+priv fn tick_voice(mut env: Envelope, pressed: u32, held: u32, bit: u32, dt: f32, release: f32) {
+    if (pressed & bit) != 0u32 {
+        env.amount = 1.0
+        env.age = 0.0
+    } else {
+        if (held & bit) != 0u32 {
+            env.amount = 1.0 - 0.34 * smoothstep01(env.age / 0.21)
+        } else {
+            env.amount = clamp_f32(env.amount - dt / release, 0.0, 1.0)
+        }
+        env.age = if env.amount > 0.0 { env.age + dt } else { 0.0 }
+    }
+}

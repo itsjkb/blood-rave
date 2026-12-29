@@ -4,37 +4,48 @@
 
 ---
 
+## v2.3.0 release
+
+The release executable matched the final Assist playtest byte for byte (`adffb4f01d22e4c4ecbc42ccda6d2b7a614ea463f980a127c62859e846bf7f8c`). The guide stayed separate from stage output in 77,760 simulated frames against the joystick build. At 30, 60 and 120 Hz, the independent replay retained 3,220 cues during unrelated taps and accepted gradual X/Y + RT releases within 100 ms of target pressure.
+
+In the trigger preview's matched 720p M4 trial, 25 of 960 held-RT samples exceeded 16.67 ms, all in Jelly. Its p95 was 20.15 ms against 16.21 ms before trigger changes. These are offscreen GPU measurements. Later joystick and Assist changes kept that shader. Physical TV pacing, live trigger timing and recording sync still need verification. Historical measurements below refer to the builds named in each section.
+
 ## 1. Build, ABI, Shader Embedding & Unit Tests (Verified on Host)
 
 | Check | Command | Result |
 | --- | --- | --- |
 | Blood typecheck | `cd bloodrave && blood check` | `ok: check` |
-| Blood unit tests | From `bloodrave`, run `BLOOD_NO_VERDICT_CACHE=1 blood test --engine native` and `BLOOD_NO_VERDICT_CACHE=1 blood test` | 38 executed, 38 passed and 0 skipped on each run. |
-| Blood lint | `cd bloodrave && blood lint` | 1 advisory: `large_copy_struct` on `bloodrave.VjInput` (`@derive(Copy)`, 108 B vs 64 B limit); 0 errors |
+| Blood unit tests | From `bloodrave`, run `BLOOD_NO_VERDICT_CACHE=1 blood test --engine native` and `BLOOD_NO_VERDICT_CACHE=1 blood test` | 119 executed, 119 passed and 0 skipped on each run. See the separate VM results below. |
+| Blood lint | `cd bloodrave && blood lint` | 1 advisory: `large_copy_struct` on `bloodrave.VjInput` (`@derive(Copy)`, 116 B vs 64 B limit); 0 errors |
 | Blood build | `cd bloodrave && blood build` | `ok: built bloodrave.main -> bloodrave`. The arm64 executable passed `codesign --verify --strict` and contained exactly one copy of the complete current Metal source. |
 | Native ObjC/C compile | `clang -std=c23 -fobjc-arc -O2 -Wall -Wextra -Inative -fsyntax-only native/vj_gamepad.m native/vj_metal.m native/vj_audio.m native/vj_recorder.m` | Exit 0, 0 warnings, 0 errors |
-| Embedded Metal source | `wc -c vj_shaders.metal && shasum -a 256 vj_shaders.metal` in `bloodrave/native` | The source embedded in `vj_shaders_inc.h` is **62,334 bytes** with SHA-256 `8144e5598689a62bdbcb36c8ff73b176c30c793e426d6da5ba8640cf031f8715`. |
-| Generated header | `xxd -i vj_shaders.metal \| cmp - vj_shaders_inc.h` in `bloodrave/native` | Exact byte equality of the generated header text. The header SHA-256 is `b30eb8a88ff48b75b322092a4e1f8197b7d46a9cb5fc0a595fe1218157b7e117`. |
+| Embedded Metal source | `wc -c vj_shaders.metal && shasum -a 256 vj_shaders.metal` in `bloodrave/native` | The source embedded in `vj_shaders_inc.h` is **97,447 bytes** with SHA-256 `0612510a693a7cc70f75574e3bbd8ea969161552e17a84872ea4710f809d9676`. |
+| Generated header | `xxd -i vj_shaders.metal \| cmp - vj_shaders_inc.h` in `bloodrave/native` | Exact byte equality of the generated header text. The header SHA-256 is `3914209bcb5f855d37f3b821eaec6dd13b6e31d1bb4c75fedd615abdbfd748eb`. |
 
 ### Verified C/Blood/Metal ABI Layout
 
 Compiled against `bloodrave/native/vj_abi.h` (with `_Static_assert` guards):
 
 - `sizeof(VjAudioFrame) = 48`
-- `sizeof(VjInput) = 108`:
+- `sizeof(VjInput) = 116`:
   - `flags @ 60`, `lx @ 64`, `ly @ 68`, `rx @ 72`, `ry @ 76`, `lt @ 80`, `rt @ 84`
-  - `held @ 88`, `pressed @ 92`, `released @ 96`, `connected @ 100`, `mood_request @ 104`
-- `sizeof(VjFrame) = 352`:
+  - Input flags 20–28 carry Learn, Assist, previous, next, accept, leave, capturing, invited and practice synth. Bits 29–31 request settings and row movement.
+  - `held @ 88`, `pressed @ 92`, `released @ 96`, `connected @ 100`, `mood_request @ 104`, `key_faces @ 108`, `modifiers @ 112`
+- `sizeof(VjFrame) = 416`:
   - `cam_roll @ 84`, `blackout @ 108`, `intensity @ 168`, `fx_flags @ 316`
   - `zoom @ 320`, `bloom_gain @ 324`, `particle_accent @ 328`, `invert_pulse @ 332`, `mood_weights[4] @ 336`
+  - Five appended floats hold `drop_direction @ 352`, `drop_reveal @ 356`, `drop_overdrive @ 360`, `drop_age @ 364` and `drop_scale @ 368`. The `u32 burst_palette @ 372` uses 1–8 for a wave or zero to disable it. C asserts all six offsets and Metal asserts the size.
+  - The prototype appends `squeeze @ 376`, `surface @ 380`, `coat @ 384`, `surface_age @ 388`, `scatter_age @ 392` and `coat_age @ 396`. X uses the existing particle accent.
+- Pressure adds gravity, rebound, pump and clock time at offsets 400–412.
+- The 76-byte `VjCue` travels from Blood to AppKit via `vj_present_cue`. C checks `progress @ 16`, `confirmed @ 32` and `beats @ 48`. It never enters Metal.
 
 ### Implemented Control & Display Safeguards (Code Verified)
 
 - **Raw gamepad boundary (`vj_gamepad.m`):** Clamps sticks to `[-1, 1]` and triggers to `[0, 1]` with **no native dead zone** (Blood owns the single 15% radial dead zone and 0.02 trigger floor, preventing double-thresholding), exposes bits `0..15` (`VJ_BTN_A..VJ_BTN_GUIDE`), and contains zero legacy mapped scene/drop/palette/scroll/roll/blackout writes.
-  - On disconnect: axes/triggers/held/pressed/connected zeroed; previously held bits emitted in `released`.
+  - On disconnect: axes/triggers/held/pressed/connected zeroed; discard buffered edges and cancel active holds.
   - On direct controller swap (S2): emits one `connected=0` frame releasing previous holds before adopting the new controller with `justConnected`.
-  - On reconnect: `justConnected` adopts current `held` without firing stale `pressed` edges (prevents solo X/L3 release misfires).
-  - **OS-reserved buttons:** `Share` (`GCInputButtonShare`, macOS 12+) and `Guide` (`buttonHome`, macOS 11+) may be intercepted by macOS System Settings; reachable fallbacks remain `L3+B` (invert) and `A` (drop).
+  - On reconnect: `justConnected` adopts current `held` without firing stale `pressed` edges (suppresses stale voices and L3 recenter).
+  - **OS-reserved buttons:** `Share` (`GCInputButtonShare`, macOS 12+) and `Guide` (`buttonHome`, macOS 11+) may be intercepted by macOS System Settings; reachable fallbacks remain settings → Invert once and `A` (drop).
 - **Keyboard auto-repeat (B6, `vj_metal.m`):** `keyDown:` ignores `event.isARepeat` so held `R`, `B`, `V`, `H`, `Shift+1..4`, etc. never double-fire or restart mood ramps.
 - **TV hosting (S4, `vj_metal.m`):** Holds `NSActivityIdleDisplaySleepDisabled | NSActivityUserInitiated` for the lifetime of the active performance window (`vj_open_window` → `vj_close_window`) and hides an idle cursor after 2 s in fullscreen (unhides on motion, exit fullscreen, or close).
 - **Pointer steering (`vj_metal.m`):** `flags & 1` fires only on actual `mouseMoved:`/`mouseDragged:` position change (never parked cursor, `mouseEntered:`, scroll, click, or resize).
@@ -48,6 +59,179 @@ Compiled against `bloodrave/native/vj_abi.h` (with `_Static_assert` guards):
 ---
 
 ## 2. M4 offscreen GPU checks
+
+### X lighting · 88395ed9
+
+The December 29 regular build at 03:31:35 CST matches the [approved playtest](../../docs/performance-tests.md) byte for byte. SHA-256 is `88395ed91e88be6cb69daa9867aa1423f44a69fefa72844f306557ef98d0df60`. The signed executable embeds the 92,415-byte Metal source once. The generated header matches `xxd -i`. The local preview and previous build are under `.blood/previews/tactile/x-light/` and `checkpoint-7e773777/` in the bloodrave folder. The regular package passed `blood check` and 95 uncached tests. The isolated preview also passed 95 native tests, 59 focused VM tests, the GameController snapshot and the AppKit probe in isolated preferences.
+
+X lights the Jelly bell and tendrils, Tunnel ribs and short Laser shafts. [The probe](tests/vj_feedback_probe.m) checks for local light and shadows in those worlds and still requires strictly additive trails in the other nine. All 432 settings passed. A further 1,080 frames across 12 directed transitions with retained history, retaps and release produced finite light and exact blackout in the scene, display and recording textures. With X off, 6,480 matched BGRA8 frames across all worlds and A, B and Y sequences matched the prior build at 320×180.
+
+The following Club replay at 2.20× used synthetic 60 Hz audio features and inputs at 640×360. Values are mean absolute RGB changes from an identical X-off frame, out of 255. Tap lasted one input frame. Hold is a separate trial averaged over frames +13 through +57. The three X-off HDR histories matched the earlier shader exactly. The side-by-side clips use different camera poses and audio inputs.
+
+| World | Tap first frame, 7e773777 → 88395ed9 | Hold, 7e773777 → 88395ed9 |
+|---|---:|---:|
+| Jelly | 0.70 → 12.38 | 1.10 → 8.02 |
+| Tunnel | 0.62 → 28.69 | 1.84 → 21.45 |
+| Laser | 1.19 → 20.08 | 2.61 → 12.40 |
+
+Alternating M4 offscreen trials at 1280×720 with simulated 3× display headroom used 16 warmup and 80 measured frames per shader, world and condition across the three lighting worlds. GPU means rose from 4.96 to 5.16 ms idle, 5.14 to 5.52 ms holding X and 5.39 to 5.83 ms with all four voices. This shared-machine sample excludes presentation and recording. Physical pad feel, live audio and M5/TCL latency remain untested.
+
+### Earlier X trails · 7e773777
+
+The December 29 build at 03:01:25 CST has SHA-256 `7e77377706318b14006f10f5b05577f083fdfe106d14d98568cd46c4816b4f2d`. The earlier local prototypes are under `bloodrave/.blood/previews/tactile/checkpoint-664754a1/` and `checkpoint-518aff19/`. The latter was the intermediate X study. That shader introduced soft tapered wakes. The frame and input layouts, controls, haptic routing, recording path and camera are unchanged from `664754a1`.
+
+**Host tests** — Both uncached native and default runs passed 95/95. The focused VM run passed 59/59. The full VM passed 91 with the same four 64 MiB refusals listed below. The GameController snapshot and 16-bit queue fixtures passed. The AppKit probe passed keyboard events and 1080p/4K layouts in isolated preferences. Commands are in the following sections.
+
+**Metal state** — On each step, bind the previous HDR image at compute texture 0. The same buffer holds 16,384 original seeds and 1,024 initially empty X slots. Dispatch 17,408 threads, draw the 16,384 base points as before, then draw the tail starting at vertex 16,384 with `particle_vs` and `wake_fs` only during an active X envelope outside full blackout. Both use the same additive HDR encoder. Birth samples a nearby bright contour and its normalized color. Black or invalid history falls back to mood color. Existing points advance independently of retaps and world changes. No X force, dimmer or feedback coefficient acts on the base scene.
+
+The settled hold level of 0.66 exceeds the 0.65 emission cutoff. A 0.43 s linear release leaves at least 279.5 ms for the last birth. The maximum lifetime is 273 ms. Blood sends Metal the same elapsed time it uses for the envelope, capped at 50 ms. The new Blood test exercises 50, 100 and 250 ms hitches on tap and hold release. Normal releases dissolve. Focus loss, disconnect and blackout immediately empty the pool. A black frame also clears the retained image.
+
+**Matched replay** — The [embedded probe](tests/vj_feedback_probe.m) compared 4,320 tactile frames at 192×108 over 432 settings. It warms X over the same frozen emitter for 17 steps before the held comparison, then restores the original base seeds. All 864 X attack and hold comparisons only added light. Between 437 and 1,705 of 20,736 pixels gained more than 0.01 in any linear channel per comparison. Minimum mean RGB changes out of 255 were 0.185 on attack and 0.301 on hold. The locality check replaces the previous full-frame X brightness threshold. The A, B and Y thresholds are unchanged. A separate scripted replay compared 6,480 raw BGRA frames with `664754a1` at 320×180. Across 12 worlds, two energy levels and three source sequences for each of A, B and Y, all 30 sampled frames per sequence including idle matched byte for byte.
+
+The retained probe also passed 800 moving frames, 3,072 drop frames, 528 isolated frames and 10,368 music frames including morphs and full blackout. The X sequence tested cold and cleared history, invalid channels, retaps, a world change, cancellation, blackout, return and a clamped release hitch. It checked that surviving points kept their age progression, path and pigment. A cleared texture simulates resize. This does not measure a physical screen switch.
+
+| Simulated rate | Hold length | Mean live trails | Peak including retaps | Last vs early second, summed HDR |
+|---|---:|---:|---:|---:|
+| 30 Hz | 3 s | 63.6 | 287 | 1.089× |
+| 60 Hz | 30 s | 64.6 | 433 | 1.071× |
+| 120 Hz | 3 s | 66.7 | 431 | 1.065× |
+
+**GPU timing** — Each trial alternated old and new command buffers at 1280×720 internal and output resolution with retained history, simulated 3× display headroom and a loud Club build. Per condition and shader, 12 worlds contributed 16 warmups and 80 measured frames each. Stacked means A, B, X and Y held together. Values are GPU mean / p95 in ms, excluding AppKit, capture and presentation.
+
+| Trial and input | Playtested 664754a1 | X revision 7e773777 |
+|---|---:|---:|
+| First, idle | 4.484 / 6.994 | 4.425 / 7.416 |
+| First, X | 4.506 / 7.087 | 4.491 / 7.233 |
+| First, stacked | 5.096 / 8.496 | 4.981 / 8.599 |
+| Repeat, idle | 4.765 / 8.490 | 4.712 / 8.421 |
+| Repeat, X | 5.260 / 7.808 | 5.224 / 7.785 |
+| Repeat, stacked | 8.637 / 17.484 | 8.480 / 16.721 |
+
+In the repeat, 60 old and 50 new stacked samples exceeded 16.67 ms. Several Blood Rave processes were visible after this run. The cause of the variation is unconfirmed. These offscreen measurements cannot establish sustained 4K60 performance. Physical Xbox feel and vibration, live music, encoded recorder sync, TV latency and M5/TCL pacing remain untested on this revision.
+
+**[Playback guide](../../docs/performance-tests.md)** — Both local previews use scripted audio features and input. They decoded completely with no overlay or audio track. `x-flow/x-off-on.mp4` contains 660 frames at 1240×540, SHA-256 `5b6e6c5aa5770c591807a81faa1c9fd4addf9980269f378649e78a9743446f51`. `x-flow/x-old-new.mp4` contains 1,980 frames at 1920×540, SHA-256 `08a78094edf1835238a5a3be05641506e3e16d062eb90e793382173845b125b5`. The source frames in each pair matched for the full half second before X.
+
+### Historical tactile controller prototype · 664754a1
+
+Local build `bloodrave/bloodrave` from December 29 at 00:26:46 CST has SHA-256 `664754a10daa154bc1cdc3b2f96308575186cb4d8a36574f184b6cfa741ce62b`. The preserved local v2.3.0 executable, sources and checksum manifest are under `bloodrave/.blood/previews/tactile/baseline/`. The reference executable starts with `7f7c1322`. The analyzer remains `a23be702`.
+
+With the verdict cache disabled, the forced VM passed 90 tests and refused the same four long fixtures as the v2.3.0 baseline at its 64 MiB cap (T22, T26, live beat clock and 1,800-frame Auto). No assertions failed. The focused VM command passed all 58 tests. The native and default runners each passed all 94.
+
+```sh
+cd bloodrave
+BLOOD_NO_VERDICT_CACHE=1 blood test --engine vm -k tactile -k performance -k practice -k assist
+cd native
+clang -O2 -Wall -Wextra -std=c23 -fobjc-arc -framework Foundation -framework GameController \
+  -framework CoreHaptics tests/vj_gamepad_probe.m -o /tmp/vj-pad
+/tmp/vj-pad
+clang -O2 -Wall -Wextra -std=c23 -fobjc-arc -framework Foundation -framework Metal \
+  tests/vj_feedback_probe.m -o /tmp/vj-feedback
+/tmp/vj-feedback
+```
+
+The [controller probe](tests/vj_gamepad_probe.m) delivered complete subframe taps through the 14 buttons available on a writable GameController snapshot, including all four D-pad directions. An independent queue fixture exercised all 16 bit positions, release then re-press, multiple taps, modifier order, reset and overflow. It does not test OS delivery of Share or Guide. [Blood fixtures](../tactile_test.blood) exercised the 450 ms hold boundary, late shortcuts, settings navigation, energy, combination timing, reconnect, cancellation and keyboard equivalents. The AppKit probe below passed at both 1080p and 4K with isolated preferences, including controls, settings, changing labels, pass-through hit testing, fade and blackout.
+
+The embedded Metal probe drew 4,320 additional matched frames across 12 worlds × 4 moods × 9 energy levels at 192×108. Each case seeded a loud build, saved history and all 16,384 particles, then restored those inputs before each comparison. Minimum mean absolute RGB differences from the matching hands-off BGRA8 capture, measured in code values out of 255, follow.
+
+| Gesture | A | B | X | Y |
+|---|---:|---:|---:|---:|
+| First press | 29.059 | 17.798 | 28.071 | 11.301 |
+| Held | 24.378 | 9.510 | 17.517 | 10.704 |
+
+The smallest separation between any pair of first presses was 21.293. These are pixel differences. Check recognition on a couch separately. The 10,368 retained music frames also exercised the full stack into blackout and a simultaneous world and mood change. The linear scene and simulated 3× display remained finite and all three render targets were exactly black when required. The existing 800 moving, 3,072 drop and 528 isolated frames passed.
+
+**Review retest.** The first prototype `3ea0708f` is saved under `checkpoint-3ea0708f/`. A new regression failed there when a held input fired again one frame after skipping a lesson. Skip, repeat and exit now cancel all four held voices on the pad and keyboard. The fixture verifies eight quiet frames followed by a new press.
+
+A now refracts the compressed scene into a narrowing waist with two lit folds. Averaging the Metal probe captures over a 12×9 grid before differencing gave minimum changes of 19.252 on press and 16.221 while held across all 432 cases. In a separate replay of the audit fixture with loud simulated audio in Club at 2.20×, the 320×180 capture was averaged over 20×9 blocks. At eight frames after pressing A the RGB change from the same frame without A exceeded the mean eight-frame motion of the hands-off scene in all 12 worlds, up from three in the first prototype. Tunnel measured 32.5 vs 19.1, Jelly 33.1 vs 7.9 and Laser 36.0 vs 19.3. See the local `loud.txt` and two matched contact sheets for the underlying comparisons.
+
+**Preview and isolation.** [Playback guide](../../docs/performance-tests.md). The revised silent `four-voices-v2.mp4` is a 33 s H.264 grid of four 640×360 offscreen recording targets at 60 Hz. All 1,980 output frames decoded cleanly. SHA-256 is `fbdfdb96be6db693bffec9c0e4918ce92c2f4694c351b156b3a25a4a6e1b871f`. The six A sequences changed. All 18 B, X and Y sequences matched the first prototype byte for byte in BGRA before encoding. The earlier `four-voices.mp4` is preserved with SHA-256 `dd7d1dc8e84a279b7257c8025855758f72c210cf3bb72f0ac5f09908488786f6`. Temporary scripted Blood replays with both feedback options on and both off produced the identical 7,920 400-byte stage frames used by the preview, SHA-256 `2a06b4327e368a4139566ef698851ec853861cec9915fe6af40fb5727a85c6b1`. Only the CPU cue reaches the AppKit views and feedback handler. Live recording sync remains a separate hardware check.
+
+**M4 GPU cost.** Alternating command buffers compared v2.3.0 and prototype shaders, each drawing at 1280×720 internally and at output, with compute, 16,384 particles, retained feedback and one simulated 3× display. For each shader and condition, each world had 16 warmup frames and 80 measured frames, 960 measured in total. The first condition uses the same loud inputs with no held voices. The second compares a four-beat A charge segment in both builds, adding B, X and Y on the prototype. These GPU durations exclude AppKit, capture and presentation.
+
+| Condition | v2.3.0 mean / p95 | Prototype mean / p95 |
+|---|---:|---:|
+| Hands off | 4.335 / 7.006 ms | 4.624 / 7.369 ms |
+| A vs A+B+X+Y | 4.325 / 7.235 ms | 4.785 / 7.854 ms |
+
+Physical Xbox feel, controller-local haptics, TV latency, live sound, capture sync and M5/TCL 4K60 pacing remain unmeasured for this build.
+
+### Historical v2.3.0 Expressive Performance · Timing and test runners
+
+The local executable built at 23:34:24 CST on December 28, 2026 has SHA-256 `7f7c13226f674a234aba51ee8ca94a67615aded1d17f655389d19a348b23174f`. The v2.2.0 reference executable begins `6747592c` and its Metal source begins `8144e559`. The analyzer is unchanged at `a23be702`.
+
+All runs below disabled the verdict cache. The default command is separate from forcing the VM.
+
+| Command from bloodrave | v2.2.0 | Candidate |
+|---|---:|---:|
+| `blood test --engine native` | 38/38 passed | 82/82 passed |
+| `blood test` | 38/38 passed | 82/82 passed |
+| `blood test --engine vm` | 34 passed, 4 refused | 78 passed, 4 refused |
+| `blood test --engine vm -k performance -k assist -k practice` | — | 44/44 passed |
+
+Both full VM runs ended with exit 2 and zero failed assertions. Each of the four individual retries with `BLOOD_NO_VERDICT_CACHE=1 BLOOD_TEST_COHORT=0 blood test --engine vm -k '<test name>'` also returned exit 2 on both the clean v2.2.0 archive and this candidate. Each picked one test and refused it. The eight isolated runs produced matching diagnostics across revisions. The four original fixtures retain their full durations and assertions.
+
+```text
+refused bloodrave.T22 quiet live, RMS-only probe, high-only input, 6.5s Auto fallback, Live Only silence, and 5-min sets: VM byte cap spent (67108864)
+refused bloodrave.T26 world switches via key 2, arrow, X+RB, and Auto stay finite with valid scene/mood/blackout: VM byte cap spent (67108864)
+refused bloodrave.music live beat clock at 100, 120, 128 and 140 BPM: VM byte cap spent (67108864)
+refused bloodrave.perpetual auto-VJ runs 1800 frames with zero heap allocations and morphs scenes automatically: VM byte cap spent (67108864)
+```
+
+The [performance fixtures](../performance_test.blood) exercise 100, 120, 128 and 140 BPM, phase wrap, lost lock, the two-second fallback, tempo changes, mixed sources and all eight combinations of trigger and color gestures. Press and release appear on the same simulation step that receives their edges. A rested tap exported 1.00 and a full release 1.60. Sixteen once-per-beat taps stayed at 1.00. Quarter-beat taps reached 0.63. Resting or charging four beats restored full impact. The timing test with a simulated 16 ms tracker lag shows that an early 40 ms release can land in the taper while a late 40 ms release gets full emphasis. Neither is deferred.
+
+A temporary compiled Blood replay on M4 measured from a timestamp inside a mutable input callback immediately before `apply_input` to entry into the native frame callback. Across 17,280 frames the median was 0.166 µs and p95 was 0.416 µs. For the 228 impact frames they were 0.167 and 0.459 µs. This microbenchmark uses precomputed metrics and a scripted camera. Polling, live analysis, AppKit, GPU work, presentation, controller and display latency are excluded.
+
+### Practice, cues and capture isolation
+
+The first review of `c72970bb` found that lesson navigation treated LT as stale. In a simulated skip, blackout fell to 0.733 on the first frame with LT still fully down. The first correction (`ec03277e`) changed only `practice.blood` and its tests. Simulated skip, repeat, exit and focus loss now retain both 60% and full LT. At full pressure the frame stays above the shader’s 0.999 threshold for exact black. Releasing a cancelled A hold fires no drop. RT needs a fresh squeeze. Focus loss and disconnect keep the lesson open, stop a demo, clear a pending Reveal and allow a fresh keyboard press to continue. A reconnected pad retains its neutral guard.
+
+CPU and GPU timing, retained history, contrast and the matched performance clip come from the original `c72970bb` review. The current feedback build updates practice and the AppKit renderer. The unchanged 64-byte display record now uses `confirmed` for a response code and `progress` for lesson charge or the signed assist input offset in seconds. The updated message constants live in `vj_abi.h`. The stage ABI, analyzer, Metal shader and host remain unchanged.
+
+Replaying the compiled scripts on `dfa975e3` matched all 17,280 assist stage frames and all 2,160 original practice stage frames byte for byte. The local cue stream changed as intended. The practice and retry previews were rendered anew. Their stage and cue streams were checked against the final sources.
+
+On `dfa975e3`, enabling Guided with J and playing the first cue on A discarded the scheduled target. A controller-to-Space handoff reproduced the same bug. Build `7f7c1322` keeps the current target while updating the button label. The first tap and first four-beat hold now register on the original targets in both directions. Space takes over a Conductor bar without RT. Switching back to the pad leaves that bar playable without a new trigger requirement. Pressing P while physically holding A retains the A label and RT lane. Actual disconnection, lost timing and mode changes still reset the schedule.
+
+The device handoff tests use simulated inputs on an already connected pad. Replaying the three standard scripts after the fix produced byte-identical stage frames and matching local cue bytes for both videos with prompts. All 1,620 Metal comparisons below were repeated. The interruption and handoff regressions are separate from the video scripts.
+
+At 100, 120, 128 and 140 BPM, tap release, hold start and hold release were each compared with the scheduled target at 0 and ±39, 40, 41, 159, 160 and 161 ms. A tap started early and released on the line counted as on beat. A tap pressed on the line and released five frames later counted as late. The 40 ms and 160 ms boundaries are inclusive. A late start at 130–147 ms kept the original release diamond. A missing RT prompted a retry even when the release was on time. Ignored gestures gave no feedback. Tests also covered result lifetime, partial and missing inputs, free releases, interrupted demos, lock loss, cancellation, blackout and mode changes. These offsets are relative to the estimated clock. Device and display latency need a live check.
+
+[Practice fixtures](../practice_test.blood) complete all lessons with simulated pad input and again using the keyboard trigger demos. They check invitation deferral, dismissal, replay, repeat, skip, exit during a hold, source restoration, device changes, missed and conflicting gestures, loss of timing, assist changes during a charge and the Guided handoff. The scheduled marker crossed the target beat within one simulated 60 Hz frame at all four tempos.
+
+Build the [AppKit probe](tests/vj_guidance_probe.m) from the repository root. It uses a private preferences suite, synthetic key events and a local view tree. Set `VJ_CUE_GALLERY` to an existing directory to save the rendered cards.
+
+```sh
+cd bloodrave/native
+clang -O2 -Wall -Wextra -fobjc-arc -std=c23 tests/vj_guidance_probe.m \
+  vj_audio.m vj_gamepad.m vj_recorder.m -framework AppKit -framework Metal \
+  -framework QuartzCore -framework CoreVideo -framework CoreAudio \
+  -framework AudioToolbox -framework Accelerate -framework AVFoundation \
+  -framework CoreMedia -framework GameController -framework CoreHaptics -o /tmp/vj-guidance
+/tmp/vj-guidance
+```
+
+AppKit key routing, click targets, persistence, feedback text widths, early/late marker placement and lower-third bounds passed at 1920×1080 and 3840×2160. A held Esc exited the lesson, its repeat did not quit and a fresh Esc requested quit. The local [preview guide](../../docs/performance-tests.md) includes timestamps for all three clips. The externally encoded H.264 previews decoded without error. The matched performance clip contains 1,440 frames at 1024×864. The local practice and feedback clips contain 2,160 and 2,280 frames respectively at 1280×720.
+
+The same 24-second sequence across Tunnel, Jelly and Laser produced 4,320 byte-identical 376-byte frames per assist mode (SHA-256 `ce7535daa70a98b38de66cf1c193769b3911e05830783147b6b4c0a40b2e584c` for each stream). Temporary Metal replays rendered nine 20-frame excerpts per world per mode with 16,384 particles, 192×108 retained history, simulated 3× display headroom and a clean BGRA8 recording target. Of 2,160 draws, 1,620 were compared byte for byte with Off. The history, display and recording textures matched in all comparisons. AppKit draws cues separately. An encoded live recording still needs a manual check.
+
+### Matched charged releases and M4 GPU cost
+
+A separate temporary 224×126 replay exercised all 48 pairs at 1× energy. Each shader received 200 simulated 60 Hz frames per pair with the same bright 120 BPM roll, camera, four-beat hold and on-beat release. It reset the seeded particles and retained history before each pair. The table averages each interval across all pairs. Luma uses Rec.709 weights on SDR recording codes. Motion is the mean absolute change per RGB channel between adjacent frames. Both use 0–255 units.
+
+| Interval | v2.2.0 luma | Candidate luma | v2.2.0 motion | Candidate motion |
+|---|---:|---:|---:|---:|
+| Last 8 frames held | 69.28 | 62.92 | 4.58 | 4.52 |
+| First 8 frames from release | 110.67 | 129.16 | 20.57 | 23.16 |
+| Following 64 frames, including echo | 58.88 | 61.54 | 7.99 | 8.41 |
+
+Median paired hit-to-build luma rose from 1.58× to 2.09×. Pairs below 1.25× fell from 8 to 1. Tunnel in Velvet Lounge remained at 1.16×. The final shader uses half the prototype’s edge dimming to preserve detail during the build. The maximum share of RGB channels at or above code 250 in a frame rose from 0.448% to 1.085%. Neither run reached code 255. These figures describe SDR codes, without a physical HDR display. The earlier independent v2.2.0 audit counted 14 dim pairs using its own half-second build sample. Keep that baseline separate from this eight-frame comparison.
+
+For the GPU comparison, 1280×720 internal and output textures were rendered offscreen on M4. Each revision ran 18 warmup and 150 measured frames per world, alternating first submission. The paired streams used independent history, identical camera, Club at 1×, a charged release, 16,384 particles and a 3× headroom composite. Metal command buffer start-to-end time over 1,800 samples per revision excludes the CPU, AppKit, recording and presentation.
+
+| Sample | v2.2.0 median / p95 | Candidate median / p95 |
+|---|---:|---:|
+| All worlds pooled | 3.692 / 6.327 ms | 3.720 / 6.334 ms |
+| Jelly, highest median | 6.513 / 6.968 ms | 6.573 / 7.099 ms |
+| Tunnel, largest p95 increase | 3.782 / 4.026 ms | 3.794 / 4.380 ms |
 
 ### Musical Intelligence · Analyzer boundary at 60 Hz
 
@@ -80,17 +264,17 @@ clang -Wall -Wextra -fobjc-arc -O2 -framework Foundation -framework Metal \
 The [probe](tests/vj_feedback_probe.m) advances time, camera travel and roll at a simulated 60 Hz. It carries two alternating 192×108 RGBA16Float history textures through a manual 1 → 2 → 1 sequence. The motion and drop sweeps omit particles so a spark cannot mask an empty world. The two music sweeps include the host’s 16,384 seeded particles and their compute and draw stages. Every frame checks scene and display RGB for finite values and the expected light or black level, plus the peak of the BGRA8 recording texture. Display headroom is simulated at 3×.
 
 - **Previous shader** (`a4c5cc9d`) failed at zero-based frame 148, the first centered frame. Pixel (94, 47) had a NaN red channel.
-- **Current shader** (`8144e559`) passed all 800 frames. At frame 620 the probe fills the history with NaN, +∞ and −∞. That same frame returned finite, visible output. It also tests quiet bands, isolated highs, RMS-only input, zero signal in Live Only, full blackout during a drop and inversion, and recovery.
+- **Current shader** (`916943c1`) passed all 800 frames. At frame 620 the probe fills the history with NaN, +∞ and −∞. That same frame returned finite, visible output. It also tests quiet bands, isolated highs, RMS-only input, zero signal in Live Only, full blackout during a drop and inversion, and recovery.
 
-**Drop recovery.** In 3,072 frames across all 48 world and mood pairs, the smallest mean absolute changes from rest on the 0–255 RGB scale were 2.138 at press, 11.441 at tap, 7.896 during hold and 23.709 on full release. The largest residual difference after recovery was 0.098.
+**Drop recovery.** In 3,072 frames across all 48 world and mood pairs, the smallest mean absolute changes from rest on the 0–255 RGB scale were 2.138 at press, 13.752 at tap, 6.990 during hold and 32.243 on full release. The largest residual difference after recovery was 0.106.
 
 **Isolated voices.** Each pair uses 11 frames at 1× energy, resetting history and seed positions before each draw. A fixed camera, Solar Melt palette, common input level and pulse history isolate one change at a time. Across the 528 frames, the minimum mean absolute changes from the matching reference for bands 0–7 at 0.76 were 1.0509, 1.0387, 0.4863, 0.4771, 0.0262, 1.4681, 0.6579 and 0.8983 RGB codes. The material tint can be subtle. At 0.64 tension every pair changed more than at 0.16, by a factor of at least 1.756. These differences measure pixel response. Couch visibility still needs a listening test.
 
-**Retained music.** The final 10,368 frames cover all 12 worlds × 4 moods × 9 energy stops. Each 24-frame sequence samples a layered mix, a kick-free rise with moving mids and hats, quiet RMS at 0.00081, silence, quiet recovery, kick return, charge, impact, blackout with impact and inversion, and a combined world and mood morph under tension. The history carries across cases. All scene and display channels stayed finite. Every silence and blackout produced exact black in scene, display and recording RGB, followed by visible recovery. This is a sweep of selected signal states. The Blood fixtures test their timing.
+**Retained music.** The final 10,368 frames cover all 12 worlds × 4 moods × 9 energy stops. Each 24-frame sequence samples a layered mix, a kick-free rise with moving mids and hats, quiet RMS at 0.00081, silence, quiet recovery, kick return, charge, a stacked Reveal, Overdrive and Color Burst, blackout with impact and inversion, and a combined world and mood morph through the tail. Forward, lateral and free releases rotate across the energy stops. The history carries across cases. All scene and display channels stayed finite. Every silence and blackout produced exact black in scene, display and recording RGB, followed by visible recovery. This is a sweep of selected signal states. The Blood fixtures test their timing.
 
 **Why selecting a world could fade to black.** A manual world choice ends the Auto orbit and can settle both camera coordinates at exactly zero. For rays missing the scene, `light_surface` then evaluated `atan2(0,0)`. Invalid values spread through bilinear sampling of earlier frames. The shader now supplies a defined direction at the origin and clears nonfinite channels on both sides of the feedback mix.
 
-### Additional Musical Intelligence replays
+### Historical v2.2.0 · Additional Musical Intelligence replays
 
 Temporary harnesses exercised the embedded source on M4. They used 16,384 active particles and kept separate histories for each shader.
 
@@ -98,7 +282,7 @@ Temporary harnesses exercised the embedded source on M4. They used 16,384 active
 - **Across worlds.** At 320×180, all 132 directed world transitions in each of four moods ran for 24 sampled frames with active rolls and a 0.65–1.80× zoom sweep. Jungle used 0.40× energy, Lounge and Industrial 1×, and Club 2.20×. Each of the 528 transitions included two blackouts, the second also carrying full charge, impact and inversion. All 11,616 lit frames had finite history and visible BGRA8 output. All 1,056 blackout frames had zero RGB in both textures.
 - **Breakdown and return.** Each world used 840 analyzer inputs at 60 Hz through compiled Blood. The resulting frames were rendered at 480×270 per world. Over the three kick-free two-second intervals, mean tension rose from 0.109 to 0.351 to 0.640. The drums paused at 8 s over a quiet tone, returned at 9.5 s and a manual hold from 9.85 s to 12 s released at 1.6 impact. All twelve renders remained finite. The local silent 4×3 preview decoded as 840 H.264 frames at 1920×810. This preview used an external encoder for inspection. It does not test app recording or audio sync.
 
-### Matched M4 timing during a roll
+### Historical v2.2.0 · Matched M4 timing during a roll
 
 **Cost increased by 0.529 ms at the median and 1.043 ms at p95 versus v2.1.0.** Jelly was the slowest world and had the largest absolute increases. Nebula had the largest relative median increase, about 39%. Circuit added 0.695 ms at the median. The table shows median / nearest-rank p95 in milliseconds, with one pooled result across all samples.
 
@@ -188,11 +372,11 @@ Executed by `uiux` (T4) using the exact Metal source payload embedded in `vj_sha
 
 ## 3. Pending / Blocked Physical Hardware Verification
 
-These checks require physical target hardware not present in this automated session:
+The current candidate still needs hands-on checks. On a physical Xbox pad, test the reach from held A to Y and View + D-pad. Check actual vibration and response latency on the TV. Complete every lesson, disconnect during a hold and reconnect with controls deflected. With live audio, compare early and late releases around ±40 ms, allowing for tracker lag. On the TCL check legibility from the couch at 1080p and 4K. During capture toggle practice, the panel and all assist modes and inspect playback for clean edges, absent cues and sync.
 
 | Area | Requirement | Status | Reproducible Procedure |
 | --- | --- | --- | --- |
-| Physical Xbox pad | All sticks/triggers/buttons, 15% radial dead zone, L3/R3, Menu/View, OS-reserved Share/Guide check, unplug/reconnect **with X or L3 already held and sticks/triggers deflected** | **Pending hardware** | Launch `./bloodrave`, press `H`, test every binding in `BLOOD_CHEATSHEET.md`, verify solo X/L3 release does not fire on reconnect and analog axes start neutral; check parked cursor vs stick takeover vs L3 recenter in windowed and fullscreen. |
+| Physical Xbox pad | All sticks/triggers/buttons, 15% radial dead zone, L3/R3, Menu/View, OS-reserved Share/Guide check, unplug/reconnect **with X or L3 already held and sticks/triggers deflected** | **Pending hardware** | Launch `./bloodrave`, press `H`, test every binding in `BLOOD_CHEATSHEET.md`, verify X stays quiet and L3 release does not fire on reconnect and analog axes start neutral; check parked cursor vs stick takeover vs L3 recenter in windowed and fullscreen. |
 | 98-inch TCL 4K60 HDR TV | Fullscreen display switching, black ramp, highlight roll-off, real EDR headroom `> 1.0`, SDR fallback on non-EDR screen | **Pending hardware** | Move window between built-in/SDR monitor and TCL 4K60 HDR TV; toggle `[F]`, inspect stderr `Display '...' EDR capable=... live=...` log and HUD `SDR`/`EDR` tag; sweep LT dimmer and RT bloom highlights visually. |
 | 60 s H.264/AAC recording | Clean HUD-free clip, `H` toggled during capture, A/V sync within `100 ms` | **Pending hardware / manual** | Play music with live System Audio Tap, press `R`, toggle `H` and moods over 60 s, press `R` to stop. Check stderr `Clip saved -> ... (video=... dropped=... audio_bufs=...)` and measure A/V offset (e.g. clap/kick transient alignment) against `recordings/bloodrave_*.mp4`. |
 | M5 4K60 pacing (5 min) | Target mean `≥59 fps` and `p95 ≤20 ms` at `3840×2160` including morphs and stacked FX; report internal vs output resolution and recording cost separately | **Pending hardware** (harness verified synthetically) | Run the two separate commands below on M5 Mac mini attached to the 98-inch TCL 4K60 HDR TV in fullscreen (`F`) while morphing and stacking FX. Both use actual `MTLDrawable.presentedTime` via `addPresentedHandler:` over the full 300 s window. |

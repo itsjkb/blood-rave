@@ -1,0 +1,361 @@
+/// Local teaching and suggestion state. Nothing here enters the Metal frame.
+namespace bloodrave
+
+pub const LEARN: u32 = 1u32 << 20u32
+pub const ASSIST: u32 = 1u32 << 21u32
+pub const PREVIOUS: u32 = 1u32 << 22u32
+pub const NEXT: u32 = 1u32 << 23u32
+pub const ACCEPT: u32 = 1u32 << 24u32
+pub const LEAVE: u32 = 1u32 << 25u32
+pub const CAPTURING: u32 = 1u32 << 26u32
+pub const INVITED: u32 = 1u32 << 27u32
+pub const PRACTICE_SYNTH: u32 = 1u32 << 28u32
+
+// Substeps are consecutive within Drop, Timing and Space.
+pub const TAP: u32 = 1u32
+pub const CHARGE: u32 = 2u32
+pub const FORWARD: u32 = 3u32
+pub const SWEEP: u32 = 4u32
+pub const QUICK: u32 = 5u32
+pub const REST: u32 = 6u32
+pub const REVEAL: u32 = 7u32
+pub const OVERDRIVE: u32 = 8u32
+pub const COLOR: u32 = 9u32
+pub const FINISH: u32 = 10u32
+
+// VjCue.confirmed describes the observed event, separately from the current
+// lesson or next scheduled action. Codes 1–9 are completed lesson steps.
+pub const FREE_RELEASE: u32 = 10u32
+pub const DEMO_REVEAL: u32 = 11u32
+pub const DEMO_BOOST: u32 = 12u32
+pub const TRY_TAP: u32 = 13u32
+pub const TRY_HOLD: u32 = 14u32
+pub const TRY_EARLIER: u32 = 15u32
+pub const TRY_LATER: u32 = 16u32
+pub const TRY_PAIR: u32 = 17u32
+pub const TRY_REST: u32 = 18u32
+pub const TRY_LT: u32 = 19u32
+pub const TRY_OPEN: u32 = 20u32
+pub const TRY_RT: u32 = 21u32
+pub const TRY_COLOR: u32 = 22u32
+pub const TRY_BEAT: u32 = 23u32
+pub const TRY_HALF: u32 = 24u32
+pub const TRY_DEMO: u32 = 25u32
+pub const FIRST_TAP: u32 = 26u32
+pub const HEARD_TAP: u32 = 27u32
+pub const HEARD_HOLD: u32 = 28u32
+pub const HEARD_RELEASE: u32 = 29u32
+pub const HEARD_BOOST: u32 = 30u32
+pub const NEED_RT: u32 = 31u32
+pub const NEED_HOLD: u32 = 32u32
+pub const NEED_TAP: u32 = 33u32
+pub const LET_GO: u32 = 34u32
+
+pub const DIM_HELD: u32 = 256u32
+pub const CHARGE_READY: u32 = 512u32
+pub const CUE_EARLY: u32 = 1024u32
+pub const CUE_LATE: u32 = 2048u32
+pub const OPEN_DIMMER: u32 = 4096u32
+pub const FOLLOW_BAR: u32 = 8192u32
+
+@derive(Copy)
+pub struct Feedback {
+    pub code: u32 = 0u32
+    pub offset_sec: f32 = 0.0
+    pub remaining: f32 = 0.0
+}
+
+priv fn response(code: u32, offset: f32) -> Feedback {
+    Feedback { code, offset_sec: offset, remaining: 1.2 }
+}
+
+@repr(C)
+pub struct VjCue {
+    pub lesson: u32 = 0u32
+    pub mode: u32 = 0u32
+    pub pad: u32 = 0u32
+    pub marks: u32 = 0u32
+    pub progress: f32 = 0.0 // Lesson charge or assist input offset in seconds.
+    pub phase: f32 = 0.0
+    pub strength: f32 = 0.0
+    pub invite: f32 = 0.0
+    pub confirmed: u32 = 0u32
+    pub demo: f32 = 0.0
+    pub toast: f32 = 0.0
+    pub action: u32 = 0u32
+    pub beats: f32 = 0.0
+    pub duration: f32 = 0.0
+    pub trigger: f32 = 0.0
+    pub period: f32 = 0.5
+    pub face: u32 = 0u32
+    pub amount: f32 = 0.0
+    pub aim: f32 = 0.0
+}
+
+pub struct Practice {
+    pub exercise: Exercise = Exercise {}
+    pub lesson: u32 = 0u32
+    pub mode: u32 = 0u32
+    pub pad: bool = false
+    pub saved_audio: AudioMode = .Auto
+    pub saved_hud: bool = false
+    pub saved_mode: u32 = 0u32
+    pub invited: bool = false
+    pub invite_sec: f32 = 0.0
+    pub capture: bool = false
+    pub synth: bool = false
+    pub time_since: f32 = 100.0
+    pub reveal_wait: f32 = 0.0
+    pub result: Feedback = Feedback {}
+    pub demo: f32 = 0.0
+    pub toast: f32 = 0.0
+    pub cue: VjCue = VjCue {}
+}
+
+priv fn clear_lesson_gesture(mut g: Practice) {
+    g.demo = 0.0
+    g.result = Feedback {}
+    g.reveal_wait = 0.0
+    // Discard a partial tap pair. An actual rest still counts elapsed beats.
+    if g.lesson != REST { g.time_since = 100.0 }
+}
+
+priv fn go_lesson(mut g: Practice, lesson: u32) {
+    g.lesson = lesson
+    clear_lesson_gesture(mut g)
+}
+
+priv fn navigate_lesson(id: u32, next: bool) -> u32 {
+    if id <= CHARGE { if next { FORWARD } else { TAP } }
+    else if id <= SWEEP { if next { QUICK } else { FORWARD } }
+    else if id <= REST { if next { REVEAL } else { QUICK } }
+    else if id >= FINISH { COLOR }
+    else if next { id + 1u32 }
+    else { id }
+}
+
+priv fn stop_lesson(mut v: PerpetualVj, mut a: AudioAnalyzer, guided: bool, completed: bool) {
+    a.mode = v.practice.saved_audio
+    v.hud_visible = v.practice.saved_hud
+    v.practice.mode = if guided { 2u32 } else if completed { 0u32 } else { v.practice.saved_mode }
+    v.practice.toast = if completed { 1.5 } else { 0.0 }
+    go_lesson(mut v.practice, 0u32)
+}
+
+// Consume only navigation. Performance actions retain their original bindings.
+priv fn route_guidance(mut v: PerpetualVj, mut p: VjInput, mut a: AudioAnalyzer) {
+    let was_pad = v.pad_connected_prev
+    let connected = p.connected != 0u32
+    let valid = connected && was_pad
+    let pressed = if valid { p.pressed & ~v.pad_stale_held_mask } else { 0u32 }
+    let cancel = (p.flags & DROP_CANCEL) != 0u32 || (was_pad && !connected)
+    if cancel { v.practice.exercise = Exercise {} }
+    let keys = p.key_faces != 0u32 || (p.flags & ~(CAPTURING | INVITED | DROP_CANCEL | 1u32)) != 0u32 || p.scene_key >= 0i32 ||
+        p.palette_next != 0u32 || p.toggle_hud != 0u32 || p.audio_mode_next != 0u32 ||
+        p.drop_trigger != 0u32 || p.scroll_dy != 0.0 || p.mood_request != 0u32 || p.fullscreen_toggled != 0u32
+    let pad_action = valid && (pressed != 0u32 || p.lt > 0.05 || p.rt > 0.05 ||
+        p.lx * p.lx + p.ly * p.ly > 0.0225 || p.rx * p.rx + p.ry * p.ry > 0.0225)
+    if !connected || keys { v.practice.pad = false }
+    if connected && (!was_pad || pad_action) { v.practice.pad = true }
+    v.practice.capture = (p.flags & CAPTURING) != 0u32 || (p.flags & DROP_CANCEL) != 0u32
+    if v.touch.center != 0u32 || v.touch.panel != 0u32 || (pressed & CENTERS) != 0u32 || (p.flags & SETTINGS) != 0u32 {
+        route_centers(mut v, mut p, pressed, cancel)
+    }
+    let learn = (p.flags & LEARN) != 0u32
+    let change = (p.flags & ASSIST) != 0u32
+    let nav = pressed & (BTN_LEFT | BTN_RIGHT)
+    if (p.flags & INVITED) != 0u32 || learn || change ||
+        ((keys || pad_action) && !v.practice.capture && !v.blackout_target && p.toggle_blackout == 0u32 && p.lt < 0.99 && !cancel) {
+        v.practice.invited = true
+    }
+    if v.practice.lesson == 0u32 && learn && !cancel {
+        v.practice.saved_audio = a.mode
+        v.practice.saved_mode = v.practice.mode
+        v.practice.saved_hud = v.hud_visible
+        v.hud_visible = false
+        v.practice.mode = 0u32
+        v.practice.toast = 0.0
+        go_lesson(mut v.practice, TAP)
+        return
+    }
+    if v.practice.lesson == 0u32 {
+        if (p.flags & PREVIOUS) != 0u32 { p.flags |= 32u32 }
+        if (p.flags & NEXT) != 0u32 { p.flags |= 64u32 }
+        if change && !cancel {
+            v.practice.mode = (v.practice.mode + 1u32) % 4u32
+            v.practice.toast = 1.45
+        }
+        return
+    }
+
+    // Lesson arrows have separate edge bits from the bracket world keys.
+    let next = (p.flags & NEXT) != 0u32 || (nav & BTN_RIGHT) != 0u32
+    let again = (p.flags & PREVIOUS) != 0u32 || (nav & BTN_LEFT) != 0u32
+    let leave = learn || (p.flags & LEAVE) != 0u32 || (p.pressed & BTN_MENU) != 0u32
+    let accept = (p.flags & ACCEPT) != 0u32
+    let finish = v.practice.lesson == FINISH
+    let guided = finish && (accept || (pressed & BTN_A) != 0u32)
+    p.pressed &= ~(BTN_LEFT | BTN_RIGHT | BTN_MENU | BTN_DOWN | BTN_UP)
+    if cancel {
+        // A focus change or pad disconnect interrupts the gesture only.
+        clear_lesson_gesture(mut v.practice)
+        p.flags |= DROP_CANCEL
+    } else if leave || guided || (finish && next) {
+        stop_lesson(mut v, mut a, guided && !leave, finish)
+        p.flags |= DROP_CANCEL
+    } else if next || again {
+        go_lesson(mut v.practice, navigate_lesson(v.practice.lesson, next && !again))
+        p.flags |= DROP_CANCEL
+    } else if v.practice.synth && ((pressed & BTN_UP) != 0u32 || p.audio_mode_next != 0u32 || (p.flags & PRACTICE_SYNTH) != 0u32) {
+        a.mode = .ClubSynth
+        p.audio_mode_next = 0u32
+    } else if !v.practice.pad && accept && (v.practice.lesson == REVEAL || v.practice.lesson == OVERDRIVE) {
+        v.practice.demo = 0.001
+    }
+    if (p.flags & DROP_CANCEL) != 0u32 {
+        // Require fresh face-button and RT input. LT remains the live stage dimmer.
+        // Only an actual reconnect needs the neutral guard in apply_gamepad_input.
+        v.pad_stale_held_mask |= p.held & FACES
+        v.pad_stale_rt = p.rt > 0.02
+    }
+}
+
+priv fn timing_retry(lesson: u32, phase: f32) -> u32 {
+    let offset = phase - (if lesson == SWEEP { 0.5 } else { 0.0 })
+    if offset > 0.5 { offset -= 1.0 }
+    if offset < -0.5 { offset += 1.0 }
+    if offset < -0.33 || offset > 0.33 {
+        if lesson == SWEEP { TRY_HALF } else { TRY_BEAT }
+    } else if offset < 0.0 { TRY_LATER } else { TRY_EARLIER }
+}
+
+// The observed gesture and the next instruction are independent. Never label
+// a trigger demo as a player action or a free release as a timed hit.
+priv fn lesson_tick(mut v: PerpetualVj, reliable: bool, dt: f32, period: f32, phase: f32) {
+    let g = v.practice
+    let id = g.lesson
+    g.result.remaining -= dt
+    g.time_since += dt / period
+    if !reliable && (g.result.code == FORWARD || g.result.code == SWEEP ||
+        g.result.code == TRY_LATER || g.result.code == TRY_EARLIER || g.result.code == TRY_HALF || g.result.code == TRY_BEAT) {
+        g.result = Feedback {}
+    }
+    if g.pad { g.demo = 0.0 }
+    if g.demo > 0.0 { g.demo += dt * 0.35 }
+    if g.reveal_wait > 0.0 {
+        g.reveal_wait -= dt
+        if g.reveal_wait <= 0.0 { g.result = response(TRY_OPEN, 0.0) }
+    }
+    let hit = v.manual_hit
+    let charged = v.released_hold
+    let complete = 0u32
+    let hint = 0u32
+    if g.demo >= 1.0 {
+        complete = if id == REVEAL { DEMO_REVEAL } else { DEMO_BOOST }
+    } else if hit && g.demo == 0.0 {
+        if id == TAP {
+            if charged { hint = TRY_TAP } else { complete = id }
+        } else if id == CHARGE {
+            if charged { complete = id } else { hint = TRY_HOLD }
+        } else if id == FORWARD || id == SWEEP {
+            if !reliable { complete = FREE_RELEASE }
+            else if (id == FORWARD && v.drop_direction > 0.0) || (id == SWEEP && v.drop_direction < 0.0) {
+                complete = id
+            } else { hint = timing_retry(id, phase) }
+        } else if id == QUICK {
+            if charged { hint = TRY_TAP }
+            else if g.time_since < 0.75 { complete = id }
+            else { hint = if g.time_since >= 100.0 { FIRST_TAP } else { TRY_PAIR } }
+        } else if id == REST {
+            if g.time_since >= 3.999 { complete = id } else { hint = TRY_REST }
+        } else if (id == REVEAL || id == OVERDRIVE) && !g.pad && v.drop_reveal <= 0.5 && v.drop_overdrive <= 0.02 {
+            hint = TRY_DEMO
+        } else if id == REVEAL || id == OVERDRIVE || id == COLOR {
+            if !charged { hint = TRY_HOLD }
+            else if id == REVEAL {
+                if v.drop_reveal > 0.5 { g.reveal_wait = 0.35 }
+                else { hint = TRY_LT }
+            } else if id == OVERDRIVE && v.drop_overdrive <= 0.02 { hint = TRY_RT }
+            else if id == COLOR && v.burst_palette == 0u32 { hint = TRY_COLOR }
+            else { complete = id }
+        }
+        g.time_since = if id == QUICK && charged { 100.0 } else { 0.0 }
+    }
+    if id == REVEAL && g.reveal_wait > 0.0 && v.pad_lt_target < 0.5 { complete = id }
+    if complete != 0u32 {
+        go_lesson(mut g, id + 1u32)
+        g.result = response(complete, 0.0)
+    } else if hint != 0u32 {
+        g.result = response(hint, 0.0)
+    }
+    v.practice = g
+}
+
+priv fn tick_guidance(mut v: PerpetualVj, m: AudioMetrics, dt: f32) {
+    let period = beat_duration_sec(m.bpm_x10, m.audio_source)
+    let playing = m.audio_source == 2u32 || m.energy > 0.001 || m.input_level > 0.001 || m.kick > 0.0
+    let reliable = playing && m.bpm_x10 != 0u32 && m.audio_source != 3u32 && (m.audio_source == 2u32 || m.prediction >= 0.5)
+    if v.practice.lesson != 0u32 { lesson_tick(mut v, reliable, dt, period, m.beat_phase) }
+    let g = v.practice
+    let hidden = v.blackout_target || v.manual_blackout >= 0.999
+    // A palette key or stick movement during a hold cannot change which
+    // button is actually down, or remove a visible trigger lane from A.
+    if g.lesson == 0u32 && g.mode >= 2u32 && v.drop_sources != 0u32 {
+        g.pad = (v.drop_sources & DROP_PAD) != 0u32
+    }
+    g.synth = m.audio_source != 2u32 && (m.audio_source == 3u32 || (m.input_level < 0.01 && m.energy < 0.01))
+    let cue = VjCue { lesson: g.lesson, mode: g.mode, period, phase: m.beat_phase,
+        pad: if g.pad { 1u32 } else { 0u32 }, strength: if reliable { 1.0 } else { 0.0 } }
+    cue.marks |= (v.touch.pressed << 21u32) | (v.touch.held << 25u32)
+    if hidden { cue.marks |= 1u32 }
+    if !g.invited && !g.capture && v.blackout < 0.01 && !hidden && !v.hud_visible {
+        g.invite_sec += dt
+        cue.invite = clamp_f32((8.0 - g.invite_sec) * 2.0, 0.0, 1.0)
+        if g.invite_sec >= 8.0 { g.invited = true }
+    }
+    if g.invited { cue.marks |= 2u32 }
+    if v.drop_sources != 0u32 { cue.marks |= 4u32 }
+    if v.charge_dim > 0.5 { cue.marks |= 8u32 }
+    if v.pad_rt_target > 0.02 { cue.marks |= 16u32 }
+    if v.charge_palette != 0u32 { cue.marks |= 32u32 }
+    if v.pad_lt_target > 0.02 { cue.marks |= DIM_HELD }
+    if v.drop_hold_sec >= DROP_TAP_SEC { cue.marks |= CHARGE_READY }
+    if g.lesson != 0u32 {
+        g.exercise = Exercise {}
+        if hidden { g.result = Feedback {} }
+        if g.synth { cue.marks |= 64u32 }
+        if (g.lesson == QUICK && g.time_since < 0.75) || (g.lesson == REST && g.time_since < 3.999) { cue.marks |= 128u32 }
+        if g.reveal_wait > 0.0 { cue.marks |= OPEN_DIMMER }
+        cue.progress = v.drop_charge
+        cue.demo = g.demo
+        if g.result.remaining > 0.0 { cue.confirmed = g.result.code }
+    } else {
+        g.toast = clamp_f32(g.toast - dt, 0.0, 2.0)
+        cue.toast = g.toast
+        if v.blackout >= 0.999 { cue.marks |= 1u32 }
+        if hidden { cue.marks &= ~DIM_HELD } // Manual blackout takes priority over an LT hint.
+        // The LT release may finish in the first 100 ms of the rest.
+        let action = if g.exercise.result.code == OPENING_LT { 5u32 } else { g.exercise.action }
+        if g.mode >= 2u32 && reliable {
+            listen(mut g.exercise, m, dt, period)
+            cue.amount = cue_level(action, v.pad_lt_target, v.pad_rt_target,
+                v.pad_lx_target, v.pad_ly_target, v.pad_rx_target, v.pad_ry_target)
+        }
+        exercise_tick(mut g.exercise, mut cue, reliable && !v.touch.cancelled, v.manual_hit, v.released_hold, dt)
+        if action != cue.action {
+            // A newly announced lane must already show live pressure.
+            cue.amount = cue_level(cue.action, v.pad_lt_target, v.pad_rt_target,
+                v.pad_lx_target, v.pad_ly_target, v.pad_rx_target, v.pad_ry_target)
+        }
+    }
+    // Upper marks are for AppKit only. Disabling either option leaves
+    // all six Metal uniforms and the particle simulation untouched.
+    cue.marks |= (v.touch.panel << 14u32) | (v.touch.row << 16u32)
+    if v.touch.diamond { cue.marks |= 1u32 << 19u32 }
+    if v.touch.vibrate { cue.marks |= 1u32 << 20u32 }
+    if v.touch.pad_press != 0u32 { cue.marks |= 1u32 << 29u32 }
+    if v.touch.cancelled { cue.marks |= 1u32 << 30u32 }
+    if v.blackout >= 0.999 { cue.marks |= 1u32 << 31u32 }
+    g.cue = cue
+    v.practice = g
+}

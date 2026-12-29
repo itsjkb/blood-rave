@@ -100,7 +100,33 @@ With effects cleared and the camera centered, repeat a phrase of isolated bass, 
 | Laser | The fan widens | Streams turn across the stage | Hats catch individual tips | Beams gather before a forward rush |
 | Eclipse | The corona swells around a dark core | An orbit bends or tilts | Hairline rays pick out the limb | The rings open, then separate cleanly from the core |
 
-Hold RT during a repeat. Bloom and particle motion should swell while the high lines remain legible. Release it, pulse particles with View, then fire A. Each gesture needs a distinct silhouette or motion. Full LT or latched blackout must leave the stage black even during an invert or drop. Leave strobe off unless the operator explicitly selects it.
+### Four voices at a glance
+
+Aim for a recognizable silhouette on the very first frame, including at 2.20× during a snare roll. A bends the world into two lit folds that draw together around a narrow waist. The folds follow the lens, camera roll and surface depth. The waist tightens through a hold and opens into the drop on release. B leaves a warm traveling crest and a dark trough along the form. X draws short, translucent trails off the lit contours. Look for a slight change of hue along each tapered edge. Y replaces pigment with a moving reflection while preserving the selected palette and any morph in progress.
+
+| World | A compression | B pulse path | X trails and light | Y reflection |
+|---|---|---|---|---|
+| Tunnel | Ribs pinch inward | Ribs through depth | Moving reflections graze the ribs and leave dark gaps | Across the bore |
+| Jelly | Bell folds vertically | Bell and tendrils | Backlight fills the bell and runs down the tendrils | Curved glass |
+| Laser | Sides close in | Beam fan | Short shafts catch drifting specks at beam crossings | Two mirrored wings |
+
+The same four gestures follow the contours, axes and particle directions of all twelve worlds. Keep the extra surface lighting outside the distance-field loop. The 16,384 sound-reactive particles keep their usual speed and direction when X is pressed.
+
+Sample the local color and contour from the previous HDR image when a trail begins. In Fractal, peel along a facet. Follow the nearest beam in Lattice and the grooves in Circuit. Curl around Vortex, rise through Coral, slide along Nebula’s folds and branch off Mycelium’s vines. Follow the current through Flux and skim the rim in Eclipse. During a morph, select new trails in proportion to the two worlds. Existing trails keep their original color and path.
+
+X has 1,024 slots in the same buffer. A tap draws a short stroke immediately, a hold adds new ones and a second tap can fill only vacant slots. The oldest trails taper out as newer ones arrive. In Jelly, Tunnel and Laser, the same envelope controls a local light and its shadows. Keep the light moving on scene time through retaps. Blend its strength with the world transition. Leave global exposure and the feedback coefficient alone. On release, let the charge, pulse, scatter and color envelopes recover independently. Overlap Y and A to arm a temporary Color Burst. Only a deliberate palette command changes the chosen palette.
+
+Keep the screen clear between gestures. The optional four-button diamond sits inside the upper right safe area and fades after release. Use the last input device for labels. Settings, practice, controls and the diamond are AppKit views above the stage. Short vibration comes from the active controller's own haptic engine where available. Neither feedback switch changes the image sent to the recorder.
+
+Hold RT during a repeat. Bloom and particle motion should swell while the high lines remain legible. Release it, scatter particles with X, then fire A. Each gesture needs a distinct silhouette or motion. Full LT or latched blackout must leave the stage black even during an invert or drop. Leave strobe off unless the operator explicitly selects it.
+
+## Space and direction
+
+An unhurried tap keeps its original strength. A release near a reliable beat pulls the vanishing point forward and sends particles through depth. Halfway between beats, carry a seam of light sideways. In the gaps, keep the ordinary drop. The accent changes direction on the release frame and follows clock confidence. It never moves the release in time.
+
+Let the edges darken gently as a hold reaches full charge. Keep the bright center, the changing Tunnel ribs and the separated Laser beams readable through the rise. Use the attack to reverse the particle flow. Leave the smaller echo and the recovery tail room to settle. Rapid manual taps have less expansion and shorter trails. A beat of space restores the cost of one tap, including time spent charging.
+
+LT can open a deeper view, RT stretches the streaks, and a deliberate palette change sweeps pigment outward. All three share one attack. Preserve the ordinary groove, strobe preference and final blackout. Compare held, hit and tail intervals separately with [matched inputs](docs/performance-tests.md).
 
 ## Stage and operator panel
 
@@ -108,6 +134,11 @@ Hold RT during a repeat. Bloom and particle motion should swell while the high l
 - **H** reveals one dark native panel inset from the lower edge. Keep the stage visible above it. Give the current mood and smoothed energy a stable place even while recording or saving. Use two decimal places and fixed-width digits so **0.55×** and **1.45×** are unambiguous.
 - Group source and signal, Auto/manual and world, then recording state with elapsed time and **Record** or **Stop**. Keep world and FX controls below. Use text for active states as well as color. Keep **H** and **R** discoverable. Check narrow windows for clipping and keep keyboard focus on the stage.
 - The recorder takes a clean SDR composite. Toggling H must have no effect on its pixels. Use available display headroom for small bright peaks. Keep near-black steps distinct and preserve color through the highlight roll-off.
+- The one-time invitation yields to normal play. Teach a single action in the lower third with a large key, plain verb and filled hold indicator. Keep the lesson visible when LT dims the stage. Latched blackout hides guidance. Restore the previous source and panel on exit.
+- Preserve the current step across a focus change or disconnect. Cancel unfinished gestures and demos so a stale release cannot advance the lesson. Keep a connected LT in direct control of visibility during navigation, focus changes and exit. A reconnected pad starts neutral.
+- Reserve one row for the last gesture and keep the next verb visible underneath. Let the completed action or a concrete retry hint linger for about 1.2 seconds. Show held controls independently. Label a demonstration as a demo and a free release as free.
+- Assistance starts off. Beat dots, action labels, connected bars and release diamonds move toward one fixed timing line. Conductor aligns a second trigger lane under the hold. Clear dependent cues after an ignored press. Give new actions at least two beats of notice. Leave quiet gaps and keep the guide independent of performance state and capture.
+- In Guided and Conductor, compare A taps at release, B/X/Y taps at press and holds at both ends with their scheduled targets. Anchor an outlined marker at the observed time through the rest, left for early and right for late. A late start keeps its original diamond. Give a missing gesture priority over a timing message. Ignored suggestions and improvisation during rests stay unjudged.
 
 ## Visual sign-off
 
@@ -115,6 +146,6 @@ These are checks to perform. Record evidence and hardware separately in the vali
 
 1. Sweep the matrix above, then all eight palettes and four spreads. Repeat the three reference worlds with stacked mirror, kaleido, tile, warp and edge effects. Look for flat white fills, vanished detail and seams.
 2. From each mood, visit each of the other three. Start blending immediately and finish in four beats or two seconds without tempo. Reverse midway and retarget a third mood. Check geometry, light, trails and motion for jumps while Auto, capture, manual FX and held gestures continue. Use continuous camera phase and interpolate all four weights in the same scene pass.
-3. In each mood, step four times in both directions from neutral. Try rapid reversals, holds, bounds, simultaneous reset, wheel between stops, X chords and reconnect. Check the panel reading against the travel speed and visible beat response. Verify idle Live Only fades to black and synth fallback revives the image.
+3. In each mood, step four times in both directions from neutral. Try rapid reversals, holds, bounds, simultaneous reset, wheel between stops, View and Menu shortcuts and reconnect. Check the panel reading against the travel speed and visible beat response. Verify idle Live Only fades to black and synth fallback revives the image.
 4. On the actual display, compare black and highlight ramps on SDR and EDR, then move fullscreen between displays. Inspect a 60 s recording with panel toggles and mood changes for clean edges, no interface and audio sync within 100 ms.
 5. Measure a five-minute 3840×2160 run with morphs and stacked FX. Target mean ≥59 fps and p95 frame interval ≤20 ms. Report scene resolution, output resolution and recording cost separately. Keep physical Xbox and TV observations distinct from simulated input and offscreen renders.

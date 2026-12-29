@@ -1,0 +1,696 @@
+namespace bloodrave
+
+priv fn rehearsal(mut v: PerpetualVj, p: VjInput, phase: f32) {
+    let m = show_clock(120u32, phase)
+    m.energy = 0.55
+    let _ = play_frame(mut v, p, m, MUSIC_DT)
+}
+
+priv fn rehearse_hold(mut v: PerpetualVj, pad: bool, step: u32) {
+    for n in 0..32u64 {
+        let h = VjInput {}
+        if pad {
+            h.connected = 1u32
+            h.held = BTN_A
+            if n == 0u64 { h.pressed = BTN_A }
+            if step == REVEAL { h.lt = 1.0 }
+            if step == OVERDRIVE { h.rt = 1.0 }
+            if step == COLOR && n == 20u64 { h.pressed = BTN_Y }
+        } else {
+            h.flags = 1u32 << DROP_HELD_SHIFT
+            if n == 0u64 { h.flags |= 1u32 << DROP_DOWN_SHIFT }
+            if step == COLOR && n == 20u64 { h.palette_next = 1u32 }
+        }
+        rehearsal(mut v, h, 0.0)
+        if step == REVEAL { assert (v.practice.cue.marks & 1u32) == 0u32 }
+    }
+    let up = if pad { VjInput { connected: 1u32, released: BTN_A } } else { VjInput { flags: 1u32 << DROP_UP_SHIFT } }
+    if step == OVERDRIVE { up.rt = 1.0 }
+    rehearsal(mut v, up, 0.0)
+    assert v.manual_hit
+}
+
+test "practice first invite defers, expires, stays dismissed and passes normal controls through" {
+    let v = PerpetualVj.new()
+    let idle = VjInput {}
+    for _j in 0..500u64 { rehearsal(mut v, VjInput { flags: CAPTURING }, 0.0) }
+    assert v.practice.cue.invite == 0.0 && !v.practice.invited
+    rehearsal(mut v, idle, 0.0)
+    assert v.practice.cue.invite == 1.0 && v.practice.lesson == 0u32 && v.practice.mode == 0u32
+    for _j in 0..481u64 { rehearsal(mut v, idle, 0.0) }
+    assert v.practice.invited && v.practice.cue.invite == 0.0
+    let second = PerpetualVj.new()
+    rehearsal(mut second, VjInput { flags: INVITED }, 0.0)
+    assert second.practice.cue.invite == 0.0
+    let live = PerpetualVj.new()
+    rehearsal(mut live, VjInput { toggle_blackout: 1u32 }, 0.0)
+    assert live.practice.cue.invite == 0.0 && !live.practice.invited
+    let first = PerpetualVj.new()
+    rehearsal(mut first, manual_tap(0u64), 0.0)
+    assert first.manual_hit && first.practice.cue.invite == 0.0 && first.practice.invited
+}
+
+test "practice all lessons with pad only and keyboard with demos" {
+    for device in 0..2u64 {
+        let pad = device == 1u64
+        let v = PerpetualVj.new()
+        let idle = VjInput { connected: device.to_u32() }
+        let tap = if pad { manual_tap(2u64) } else { VjInput { flags: 1u32 << DROP_DOWN_SHIFT | 1u32 << DROP_UP_SHIFT } }
+        rehearsal(mut v, idle, 0.0)
+        if pad {
+            choose_setting(mut v, 0u32)
+        } else { rehearsal(mut v, VjInput { flags: LEARN }, 0.0) }
+        assert v.practice.lesson == TAP && v.practice.pad == pad
+        rehearsal(mut v, tap, 0.0)
+        assert v.practice.lesson == CHARGE
+        rehearse_hold(mut v, pad, CHARGE)
+        assert v.practice.lesson == FORWARD
+        rehearsal(mut v, tap, 0.25)
+        assert v.practice.lesson == FORWARD
+        rehearsal(mut v, tap, 0.0)
+        assert v.practice.lesson == SWEEP
+        rehearsal(mut v, tap, 0.5)
+        assert v.practice.lesson == QUICK
+        for _n in 0..30u64 { rehearsal(mut v, idle, 0.0) }
+        rehearsal(mut v, tap, 0.0)
+        rehearsal(mut v, tap, 0.0)
+        assert v.practice.lesson == REST
+        for _n in 0..120u64 { rehearsal(mut v, idle, 0.0) }
+        rehearsal(mut v, tap, 0.0)
+        assert v.practice.lesson == REVEAL
+        for id in 7..9u64 {
+            if pad { rehearse_hold(mut v, true, id.to_u32()) }
+            else {
+                rehearsal(mut v, VjInput { flags: ACCEPT }, 0.0)
+                for _n in 0..180u64 {
+                    rehearsal(mut v, idle, 0.0)
+                    assert !v.manual_hit
+                }
+            }
+            assert v.practice.lesson == id.to_u32() + 1u32
+        }
+        rehearse_hold(mut v, pad, COLOR)
+        assert v.practice.lesson == FINISH
+        let accept = if pad { tap } else { VjInput { flags: ACCEPT } }
+        rehearsal(mut v, accept, 0.0)
+        assert !v.manual_hit && v.practice.mode == 2u32 && v.practice.lesson == 0u32
+    }
+}
+
+test "practice navigation wins over moods, clears holds and restores the source and assist" {
+    let v = PerpetualVj.new()
+    let a = AudioAnalyzer { mode: .LiveOnly }
+    v.practice.mode = 3u32
+    v.fx_edge = 1u32
+    let spread = v.color_spread
+    v.apply_input(VjInput { flags: LEARN, connected: 1u32 }, mut a)
+    let _ = drop_tick(mut v, AudioMetrics { audio_source: 3u32 }, MUSIC_DT)
+    assert v.practice.cue.strength == 0.0
+    v.apply_input(VjInput { pressed: BTN_UP, connected: 1u32 }, mut a)
+    assert a.mode == .ClubSynth
+    v.apply_input(VjInput { pressed: BTN_X, held: BTN_X, connected: 1u32 }, mut a)
+    v.apply_input(VjInput { pressed: BTN_RIGHT, held: BTN_X, connected: 1u32 }, mut a)
+    assert v.practice.lesson == FORWARD && v.mood_target == 0u32 && v.fx_kaleido == 0u32
+    v.apply_input(VjInput { released: BTN_X, connected: 1u32 }, mut a)
+    assert v.color_spread == spread
+    v.apply_input(VjInput { flags: NEXT, connected: 1u32 }, mut a)
+    v.apply_input(VjInput { flags: PREVIOUS, connected: 1u32 }, mut a)
+    assert v.practice.lesson == QUICK && !v.scene_morphing
+    v.apply_input(VjInput { pressed: BTN_A, held: BTN_A, connected: 1u32 }, mut a)
+    let _ = step_n(mut v, AudioMetrics {}, 24u64)
+    v.apply_input(VjInput { pressed: BTN_MENU, held: BTN_A, connected: 1u32 }, mut a)
+    let _ = step_n(mut v, AudioMetrics {}, 1u64)
+    assert v.practice.lesson == 0u32 && v.practice.mode == 3u32 && v.fx_edge == 1u32
+    assert a.mode == .LiveOnly && v.drop_sources == 0u32
+    v.apply_input(VjInput { released: BTN_A, connected: 1u32 }, mut a)
+    let _ = step_n(mut v, AudioMetrics {}, 1u64)
+    assert !v.manual_hit && v.reserve == 1.0
+}
+
+test "practice skip, repeat, exit and focus loss cancel a hold without opening LT" {
+    let buttons: [u32; 7] = [BTN_RIGHT, BTN_LEFT, BTN_MENU, 0u32, 0u32, 0u32, 0u32]
+    let commands: [u32; 7] = [0u32, 0u32, 0u32, NEXT, PREVIOUS, LEAVE, DROP_CANCEL]
+    let m = show_clock(120u32, 0.0)
+    for trial in 0..14u64 {
+        let i = trial % 7u64
+        let dim: f32 = if trial < 7u64 { 1.0 } else { 0.60 }
+        let v = PerpetualVj.new()
+        rehearsal(mut v, VjInput { connected: 1u32, flags: LEARN }, 0.0)
+        let p = VjInput { connected: 1u32, pressed: BTN_A, held: BTN_A, lt: dim, rt: 0.8 }
+        for _n in 0..36u64 {
+            rehearsal(mut v, p, 0.0)
+            p.pressed = 0u32
+        }
+        assert approx(v.blackout, dim, 0.001) && v.drop_sources != 0u32
+        p.pressed = buttons[i]
+        p.flags = commands[i]
+        for frame in 0..12u64 {
+            if frame == 6u64 {
+                p.held = 0u32
+                p.released = BTN_A
+            }
+            let f = play_frame(mut v, p, m, MUSIC_DT)
+            // Metal returns exact black at this threshold, even with particles.
+            assert approx(f.blackout, dim, 0.001) && v.pad_lt_target == dim
+            if dim == 1.0 { assert f.blackout >= 0.999 }
+            assert v.drop_sources == 0u32 && !v.manual_hit && f.drop_flash == 0.0
+            assert v.reserve == 1.0 && v.pad_rt_target == 0.0
+            p.flags = 0u32
+            p.pressed = 0u32
+            p.released = 0u32
+        }
+        p.lt = 0.4
+        rehearsal(mut v, p, 0.0)
+        assert v.pad_lt_target == 0.4 && v.blackout < dim
+        if i == 0u64 || i == 3u64 { assert v.practice.lesson == FORWARD }
+        else if i == 2u64 || i == 5u64 { assert v.practice.lesson == 0u32 }
+        else { assert v.practice.lesson == TAP }
+    }
+}
+
+test "practice keeps the current lesson after interruption and requires fresh A and RT" {
+    for reason in 0..2u64 {
+        let v = PerpetualVj.new()
+        let p = VjInput { connected: 1u32 }
+        rehearsal(mut v, p, 0.0)
+        p.flags = LEARN
+        rehearsal(mut v, p, 0.0)
+        p.flags = NEXT
+        rehearsal(mut v, p, 0.0)
+        assert v.practice.lesson == FORWARD
+        p.flags = 0u32
+        p.held = BTN_A
+        p.pressed = BTN_A
+        p.lt = 1.0
+        p.rt = 0.7
+        rehearsal(mut v, p, 0.0)
+        assert v.drop_sources != 0u32
+        p.pressed = 0u32
+        if reason == 0u64 {
+            rehearsal(mut v, VjInput { connected: 1u32, flags: DROP_CANCEL, held: BTN_A, lt: 1.0, rt: 0.7 }, 0.0)
+        } else {
+            rehearsal(mut v, VjInput { released: BTN_A }, 0.0)
+        }
+        assert v.practice.lesson == FORWARD && v.drop_sources == 0u32 && !v.manual_hit
+        rehearsal(mut v, p, 0.0)
+        assert v.drop_sources == 0u32 && v.pad_rt_target == 0.0
+        assert v.pad_lt_target == (if reason == 0u64 { 1.0 } else { 0.0 })
+        p.held = 0u32
+        p.released = BTN_A
+        rehearsal(mut v, p, 0.0)
+        assert !v.manual_hit && v.reserve == 1.0 && v.practice.lesson == FORWARD
+        rehearsal(mut v, VjInput { connected: 1u32 }, 0.0)
+        rehearsal(mut v, VjInput { connected: 1u32, lt: 0.3, rt: 0.6, pressed: BTN_A, released: BTN_A }, 0.0)
+        assert v.manual_hit && v.practice.lesson == SWEEP && v.drop_overdrive == 0.6 && v.pad_lt_target == 0.3
+        rehearsal(mut v, VjInput { flags: LEAVE, connected: 1u32 }, 0.0)
+        rehearsal(mut v, VjInput { flags: LEARN, connected: 1u32 }, 0.0)
+        assert v.practice.lesson == TAP && !v.practice.pad
+        rehearsal(mut v, manual_tap(2u64), 0.0)
+        assert v.practice.pad && v.practice.lesson == CHARGE
+    }
+}
+
+test "practice keyboard resumes the same step after pad disconnect and ignores a stale Space release" {
+    let v = PerpetualVj.new()
+    rehearsal(mut v, VjInput { connected: 1u32 }, 0.0)
+    rehearsal(mut v, VjInput { connected: 1u32, flags: LEARN }, 0.0)
+    rehearsal(mut v, VjInput { connected: 1u32, flags: NEXT }, 0.0)
+    let held = 1u32 << DROP_HELD_SHIFT
+    let down = 1u32 << DROP_DOWN_SHIFT
+    let up = 1u32 << DROP_UP_SHIFT
+    rehearsal(mut v, VjInput { connected: 1u32, flags: down | held }, 0.0)
+    assert v.drop_sources != 0u32 && !v.practice.pad
+    rehearsal(mut v, VjInput { flags: held }, 0.0)
+    assert v.drop_sources == 0u32 && v.practice.lesson == FORWARD
+    rehearsal(mut v, VjInput { flags: held }, 0.0)
+    rehearsal(mut v, VjInput { flags: up }, 0.0)
+    assert !v.manual_hit && v.reserve == 1.0 && v.practice.lesson == FORWARD
+    rehearsal(mut v, VjInput { flags: down | up }, 0.0)
+    assert v.manual_hit && !v.practice.pad && v.practice.lesson == SWEEP
+}
+
+test "practice interrupted trigger demos stay on the same step until a fresh request" {
+    for reason in 0..2u64 {
+        let v = PerpetualVj.new()
+        let pad = reason.to_u32()
+        rehearsal(mut v, VjInput { connected: pad }, 0.0)
+        rehearsal(mut v, VjInput { connected: pad, flags: LEARN }, 0.0)
+        for _n in 0..3u64 { rehearsal(mut v, VjInput { connected: pad, flags: NEXT }, 0.0) }
+        rehearsal(mut v, VjInput { connected: pad, flags: ACCEPT }, 0.0)
+        assert v.practice.lesson == REVEAL && v.practice.demo > 0.0
+        let interruption = if reason == 0u64 { DROP_CANCEL } else { 0u32 }
+        rehearsal(mut v, VjInput { flags: interruption | ACCEPT }, 0.0)
+        for _n in 0..180u64 {
+            rehearsal(mut v, VjInput {}, 0.0)
+            assert v.practice.cue.demo == 0.0 && v.practice.lesson == REVEAL && !v.manual_hit
+        }
+        rehearsal(mut v, VjInput { flags: ACCEPT }, 0.0)
+        assert v.practice.demo > 0.0 && !v.manual_hit
+    }
+}
+
+test "practice disconnect cannot complete a reveal by returning LT to zero" {
+    let v = PerpetualVj.new()
+    rehearsal(mut v, VjInput { connected: 1u32, flags: LEARN }, 0.0)
+    for _n in 0..3u64 { rehearsal(mut v, VjInput { connected: 1u32, flags: NEXT }, 0.0) }
+    let p = VjInput { connected: 1u32, pressed: BTN_A, held: BTN_A, lt: 1.0 }
+    for _n in 0..30u64 {
+        rehearsal(mut v, p, 0.0)
+        p.pressed = 0u32
+    }
+    rehearsal(mut v, VjInput { connected: 1u32, released: BTN_A, lt: 1.0 }, 0.0)
+    assert v.manual_hit && v.practice.lesson == REVEAL && v.practice.reveal_wait > 0.0
+    rehearsal(mut v, VjInput {}, 0.0)
+    assert !v.manual_hit && v.practice.lesson == REVEAL && v.practice.reveal_wait <= 0.0
+    assert !v.practice.pad && v.practice.cue.confirmed == 0u32
+}
+
+test "assist settings cycles without firing a drop or changing spread" {
+    let v = PerpetualVj.new()
+    let s = v.color_spread
+    rehearsal(mut v, VjInput { connected: 1u32 }, 0.0)
+    for i in 1..5u64 {
+        choose_setting(mut v, 1u32)
+        assert v.practice.mode == i.to_u32() % 4u32 && v.color_spread == s && !v.manual_hit
+    }
+}
+
+test "assist scheduled crossing is phase accurate and a missed hold never suggests a release" {
+    let rates: [u32; 4] = [100u32, 120u32, 128u32, 140u32]
+    for r in 0..4u64 {
+        let v = PerpetualVj.new()
+        v.practice.mode = 3u32
+        let idle = VjInput { connected: 1u32 }
+        let rate = rates[r]
+        let first: f32 = 0.0
+        let crossing = false
+        for n in 0..170u64 {
+            let phase = ((n * rate.to_u64()) % 3600u64).to_f32() / 3600.0
+            let m = show_clock(rate, phase)
+            m.energy = 0.55
+            let _ = play_frame(mut v, idle, m, MUSIC_DT)
+            let c = v.practice.cue
+            if n == 0u64 {
+                assert c.beats >= 2.0 && c.action == 3u32 && c.trigger == 1.0
+                first = c.beats
+            }
+            if !crossing && c.beats < 0.0001 {
+                let error = n.to_f32() - first * 3600.0 / rate.to_f32()
+                assert error >= -0.001 && error <= 1.0
+                crossing = true
+            }
+            if n >= 119u64 { assert c.action == 4u32 && c.duration == 0.0 && c.trigger == 0.0 }
+        }
+        assert crossing
+        let _ = step_n(mut v, show_clock(0u32, 0.1), 24u64)
+        assert v.practice.cue.strength == 0.0 && v.practice.cue.action == 0u32
+        let _ = step_n(mut v, AudioMetrics { audio_source: 2u32, beat_phase: 0.89 }, 1u64)
+        assert v.practice.cue.beats >= 2.0
+    }
+}
+
+test "assist mode switching mid-hold leaves release, palette and Auto sequence intact" {
+    let a = PerpetualVj.new()
+    let b = PerpetualVj.new()
+    // Keep one analyzer per player as in the app. Reallocating both for
+    // every tick would exhaust the pure VM during these nine seconds.
+    let audio_a = AudioAnalyzer.new()
+    let audio_b = AudioAnalyzer.new()
+    // Three complete charge cycles and eight assist changes in nine seconds.
+    for n in 0..540u64 {
+        let p = VjInput {}
+        let frame = n % 180u64
+        if frame < 120u64 { p.flags = 1u32 << DROP_HELD_SHIFT }
+        if frame == 0u64 { p.flags |= 1u32 << DROP_DOWN_SHIFT }
+        if frame == 88u64 { p.palette_next = 1u32 }
+        if frame == 120u64 { p.flags |= 1u32 << DROP_UP_SHIFT }
+        let m = show_clock(120u32, (n % 30u64).to_f32() / 30.0)
+        m.energy = 0.6
+        m.beat_trigger = n % 30u64 == 0u64
+        a.apply_input(p, mut audio_a)
+        let one = a.step(m, [0.0; 8], MUSIC_DT, 1920u32, 1080u32, 60.0)
+        if n % 73u64 == 12u64 { p.flags |= ASSIST }
+        b.apply_input(p, mut audio_b)
+        let two = b.step(m, [0.0; 8], MUSIC_DT, 1920u32, 1080u32, 60.0)
+        assert one.cam_z == two.cam_z && one.drop_flash == two.drop_flash && a.reserve == b.reserve
+        assert one.fx_flags == two.fx_flags && one.burst_palette == two.burst_palette
+        assert one.scene_b == two.scene_b && one.palette_b == two.palette_b && one.feedback == two.feedback
+    }
+}
+
+test "assist Conductor keeps boost and release aligned through an accepted hold then leaves space" {
+    let v = PerpetualVj.new()
+    v.practice.mode = 3u32
+    for n in 0..340u64 {
+        let p = VjInput { connected: 1u32 }
+        let m = show_clock(120u32, (n % 30u64).to_f32() / 30.0)
+        m.energy = 0.5
+        if n == 90u64 { p.pressed = BTN_A }
+        if n >= 90u64 && n < 210u64 { p.held = BTN_A }
+        if n >= 180u64 && n <= 210u64 { p.rt = 1.0 }
+        if n == 210u64 { p.released = BTN_A }
+        let f = play_frame(mut v, p, m, MUSIC_DT)
+        let c = v.practice.cue
+        if n == 90u64 { assert v.drop_sources != 0u32 && approx(c.beats, 0.0, 0.001) }
+        if n == 180u64 { assert approx(c.beats + c.duration - c.trigger, 0.0, 0.001) }
+        if n == 209u64 { assert approx(c.beats + c.duration, 1.0 / 30.0, 0.001) }
+        if n == 210u64 { assert approx(f.drop_flash, 1.6, 0.001) && f.drop_overdrive == 1.0 }
+        if n >= 210u64 { assert c.action == 4u32 && c.trigger == 0.0 }
+    }
+    assert v.practice.cue.action == 4u32 && v.drop_sources == 0u32
+}
+
+test "assist suppresses conflicting holds, rebuilds after loss and never shows RT on keyboard" {
+    let v = PerpetualVj.new()
+    v.practice.mode = 3u32
+    let m = AudioMetrics { audio_source: 2u32, beat_phase: 0.30 }
+    let idle = VjInput {}
+    let _ = play_frame(mut v, idle, m, MUSIC_DT)
+    assert v.practice.cue.action == 2u32 && v.practice.cue.trigger == 0.0
+    // Stay on keyboard throughout this check. A transient pad connection
+    // from the shared tap helper would cancel the very next gesture.
+    let tap = VjInput { flags: (1u32 << DROP_DOWN_SHIFT) | (1u32 << DROP_UP_SHIFT) }
+    let _ = play_frame(mut v, tap, m, MUSIC_DT)
+    assert v.practice.cue.action == 2u32 && v.practice.cue.confirmed == 0u32
+    // A contact already down before the hold window cannot earn a
+    // start. The scheduled cue expires quietly after its actual window.
+    for n in 0..90u64 {
+        let h = VjInput { flags: 1u32 << DROP_HELD_SHIFT }
+        if n == 0u64 { h.flags |= 1u32 << DROP_DOWN_SHIFT }
+        let beat = 0.30 + (n+1u64).to_f32() * 128.0 / 3600.0
+        let clock = AudioMetrics { audio_source: 2u32, beat_phase: beat - std.f32.floor(beat) }
+        let _ = play_frame(mut v,h,clock,MUSIC_DT)
+        if n < 70u64 { assert v.practice.cue.action == 2u32 }
+        assert v.practice.cue.confirmed == 0u32
+    }
+    assert v.practice.cue.action == 4u32
+    let _ = play_frame(mut v, VjInput { flags: 1u32 << DROP_UP_SHIFT }, m, MUSIC_DT)
+    let _ = play_frame(mut v, VjInput { toggle_blackout: 1u32 }, m, MUSIC_DT)
+    assert v.practice.cue.marks & 1u32 != 0u32 && v.practice.cue.action == 0u32
+    let _ = play_frame(mut v, VjInput { toggle_blackout: 1u32 }, m, MUSIC_DT)
+    assert v.practice.cue.beats >= 2.0 && v.practice.cue.action == 2u32
+}
+
+test "practice names the completed step, shows held input, retries, and clears on skip" {
+    let v = PerpetualVj.new()
+    let pad = VjInput { connected: 1u32 }
+    rehearsal(mut v, VjInput { connected: 1u32, flags: LEARN }, 0.0)
+    rehearsal(mut v, manual_tap(2u64), 0.0)
+    assert v.practice.cue.lesson == CHARGE && v.practice.cue.confirmed == TAP
+    for _n in 0..70u64 { rehearsal(mut v, pad, 0.0) }
+    assert v.practice.cue.confirmed == TAP
+    for _n in 0..4u64 { rehearsal(mut v, pad, 0.0) }
+    assert v.practice.cue.confirmed == 0u32
+    rehearsal(mut v, manual_tap(2u64), 0.0)
+    assert v.practice.cue.lesson == CHARGE && v.practice.cue.confirmed == TRY_HOLD
+    let p = VjInput { connected: 1u32, held: BTN_A, pressed: BTN_A, lt: 0.7, rt: 0.8 }
+    for _n in 0..14u64 {
+        rehearsal(mut v, p, 0.0)
+        p.pressed = 0u32
+    }
+    let live = 4u32 | 8u32 | 16u32 | DIM_HELD | CHARGE_READY
+    assert v.practice.cue.marks & live == live
+    rehearsal(mut v, VjInput { connected: 1u32, released: BTN_A }, 0.0)
+    assert v.practice.cue.lesson == FORWARD && v.practice.cue.confirmed == CHARGE
+    rehearsal(mut v, manual_tap(2u64), 0.80)
+    assert v.practice.cue.lesson == FORWARD && v.practice.cue.confirmed == TRY_LATER
+    rehearsal(mut v, manual_tap(2u64), 0.20)
+    assert v.practice.cue.confirmed == TRY_EARLIER
+    rehearsal(mut v, VjInput { connected: 1u32, flags: NEXT }, 0.0)
+    assert v.practice.cue.confirmed == 0u32 && v.practice.lesson == QUICK
+}
+
+test "practice missing LT RT and palette suggest the absent action" {
+    let hints: [u32; 3] = [TRY_LT, TRY_RT, TRY_COLOR]
+    for i in 0..3u64 {
+        let v = PerpetualVj.new()
+        rehearsal(mut v, VjInput { connected: 1u32, flags: LEARN }, 0.0)
+        let step = REVEAL + i.to_u32()
+        v.practice.lesson = step
+        rehearse_hold(mut v, true, CHARGE)
+        assert v.practice.lesson == step && v.practice.cue.confirmed == hints[i]
+        rehearse_hold(mut v, true, step)
+        assert v.practice.lesson == step + 1u32 && v.practice.cue.confirmed == step
+    }
+}
+
+test "practice lost lock clears timing claims, free releases and trigger demos have their own feedback" {
+    let v = PerpetualVj.new()
+    let tap = VjInput { flags: (1u32 << DROP_DOWN_SHIFT) | (1u32 << DROP_UP_SHIFT) }
+    rehearsal(mut v, VjInput { flags: LEARN }, 0.0)
+    rehearsal(mut v, VjInput { flags: NEXT }, 0.0)
+    rehearsal(mut v, tap, 0.0)
+    assert v.practice.cue.confirmed == FORWARD && v.practice.lesson == SWEEP
+    let _ = play_frame(mut v, VjInput {}, show_clock(0u32, 0.0), MUSIC_DT)
+    assert v.practice.cue.confirmed == 0u32
+    let _ = play_frame(mut v, tap, show_clock(0u32, 0.5), MUSIC_DT)
+    assert v.practice.cue.confirmed == FREE_RELEASE && v.practice.lesson == QUICK
+    rehearsal(mut v, VjInput { flags: NEXT }, 0.0)
+    rehearsal(mut v, VjInput { flags: ACCEPT }, 0.0)
+    for _n in 0..180u64 { rehearsal(mut v, VjInput {}, 0.0) }
+    assert v.practice.cue.confirmed == DEMO_REVEAL && v.practice.lesson == OVERDRIVE
+}
+
+test "assist compares tap and both ends of a hold against the scheduled cue at 40 and 160 ms" {
+    let rates: [u32; 4] = [100u32,120u32,128u32,140u32]
+    let offsets: [f32; 7] = [0.0, 0.039, 0.040, 0.041, 0.159, 0.160, 0.161]
+    for r in 0..4u64 {
+        let sec = 60.0 / rates[r].to_f32()
+        for j in 0..14u64 {
+            let early = j < 7u64
+            let i = j % 7u64
+            let offset = if early { -offsets[i] } else { offsets[i] }
+            for edge in 0..3u64 {
+                let hold = edge == 1u64
+                let up = edge == 2u64
+                let mode = if edge == 0u64 { 2u32 } else { 3u32 }
+                let start = if up { -4.0 } else { 0.0 }
+                // Cross phase zero without rewrapping the scheduled four-beat release.
+                let e = Exercise { mode, pad: true, phase: 0.98, period: sec, opacity: 1.0,
+                    beats: start + 0.04 - offset / sec, engaged: up, action: if mode == 3u32 { 3u32 } else { 1u32 } }
+                let c = VjCue { mode, pad: 1u32, phase: 0.02, period: sec,
+                    amount: if up { 1.0 } else { 0.0 }, marks: if hold { 4u32 } else if up { 16u32 } else { 0u32 } }
+                exercise_tick(mut e, mut c, true, !hold, up, MUSIC_DT)
+                let side = c.marks & (CUE_EARLY | CUE_LATE)
+                if i == 6u64 {
+                    assert side == 0u32 && (c.confirmed == 0u32 || (up && early && c.confirmed == NEED_HOLD))
+                } else {
+                    assert c.confirmed == (if hold { HEARD_HOLD } else if up { HEARD_BOOST } else { HEARD_TAP })
+                    assert approx(c.progress, offset, 0.00001)
+                    assert side == (if i <= 2u64 { 0u32 } else if early { CUE_EARLY } else { CUE_LATE })
+                    if hold {
+                        assert c.action == 3u32 && c.duration == 4.0 && c.trigger == 1.0 && e.engaged
+                    } else { assert c.action == 4u32 && c.duration == 0.0 }
+                }
+            }
+        }
+    }
+}
+
+test "assist taps use release time and keep a visible marker through rest without grading improvisation" {
+    let v = PerpetualVj.new()
+    v.practice.mode = 2u32
+    for n in 0..175u64 {
+        let p = VjInput { connected: 1u32 }
+        if n == 86u64 { p.pressed = BTN_A }
+        if n >= 86u64 && n < 90u64 { p.held = BTN_A }
+        if n == 90u64 { p.released = BTN_A }
+        if n == 165u64 { p = manual_tap(2u64) }
+        rehearsal(mut v, p, (n % 30u64).to_f32()/30.0)
+        let c = v.practice.cue
+        if n < 90u64 {
+            assert c.confirmed == 0u32 && c.action == 1u32
+        } else if n <= 160u64 {
+            assert c.confirmed == HEARD_TAP && approx(c.progress, 0.0, 0.00001) && c.action == 4u32
+        } else if n >= 164u64 { assert c.confirmed == 0u32 }
+    }
+    assert v.practice.cue.action == 4u32
+    let w = PerpetualVj.new()
+    w.practice.mode = 2u32
+    for n in 0..96u64 {
+        let p = VjInput { connected: 1u32 }
+        if n == 90u64 { p.pressed = BTN_A }
+        if n >= 90u64 && n < 95u64 { p.held = BTN_A }
+        if n == 95u64 { p.released = BTN_A }
+        rehearsal(mut w, p, (n % 30u64).to_f32()/30.0)
+    }
+    assert w.practice.cue.confirmed == HEARD_TAP && w.practice.cue.marks & CUE_LATE != 0u32
+}
+
+priv fn check_conductor_response(trial: u64) {
+    let v = PerpetualVj.new()
+    v.practice.mode = 3u32
+    for n in 0..211u64 {
+        let p = VjInput { connected: 1u32 }
+        if n == 93u64 && trial == 0u64 { p = manual_tap(2u64) }
+        if trial >= 2u64 {
+            if n == 93u64 { p.pressed = BTN_A }
+            if n >= 93u64 && n < 210u64 { p.held = BTN_A }
+            if n >= 180u64 && n < 210u64 { p.rt = 0.9 }
+            if n == 210u64 { p.released = BTN_A }
+        }
+        rehearsal(mut v, p, (n % 30u64).to_f32()/30.0)
+        let c = v.practice.cue
+        if trial == 0u64 && n == 93u64 { assert c.confirmed == NEED_HOLD }
+        if trial == 1u64 { assert c.confirmed == 0u32 }
+        if trial >= 2u64 && n == 93u64 {
+            assert c.confirmed == HEARD_HOLD && c.marks & CUE_LATE != 0u32 && c.duration == 4.0
+        }
+        if trial >= 2u64 && n == 181u64 { assert c.marks & 16u32 != 0u32 && c.marks & FOLLOW_BAR != 0u32 }
+    }
+    assert v.practice.cue.action == 4u32
+    if trial >= 2u64 {
+        assert v.practice.cue.confirmed == NEED_RT
+        if trial == 2u64 { rehearsal(mut v, VjInput { connected: 1u32, flags: ASSIST }, 0.04) }
+        if trial == 3u64 { rehearsal(mut v, VjInput { connected: 1u32, flags: DROP_CANCEL }, 0.04) }
+        if trial == 4u64 {
+            let _ = play_frame(mut v, VjInput { connected: 1u32 }, show_clock(0u32, 0.0), MUSIC_DT)
+            rehearsal(mut v, VjInput { connected: 1u32 }, 0.04)
+        }
+        assert v.practice.cue.confirmed == 0u32
+    }
+}
+
+test "assist suggests holding after a tap and clears a missed start quietly" {
+    check_conductor_response(0u64)
+    check_conductor_response(1u64)
+}
+
+test "assist prioritizes missing RT and clears after mode change, focus loss or lost lock" {
+    for trial in 2..5u64 { check_conductor_response(trial) }
+}
+
+test "assist an ignored suggestion or an intervening drop cannot inherit a timing label" {
+    let pad = VjInput { connected: 1u32 }
+    for trial in 0..3u64 {
+        let v = PerpetualVj.new()
+        v.practice.mode = 2u32
+        for n in 0..91u64 {
+            let p = if n == 90u64 { manual_tap(2u64) } else { pad }
+            rehearsal(mut v, p, (n % 30u64).to_f32() / 30.0)
+        }
+        assert v.practice.cue.confirmed == HEARD_TAP
+        if trial == 0u64 { rehearsal(mut v, manual_tap(2u64), 0.04) }
+        else if trial == 1u64 {
+            rehearsal(mut v, VjInput { connected: 1u32, toggle_blackout: 1u32 }, 0.04)
+            assert v.practice.cue.marks & 1u32 != 0u32
+        } else { rehearsal(mut v, VjInput {}, 0.04) }
+        assert v.practice.cue.confirmed == 0u32
+    }
+}
+
+test "assist an actual late hold retains a diamond at the original target through all four tempos" {
+    let rates: [u32; 4] = [100u32, 120u32, 128u32, 140u32]
+    for r in 0..4u64 {
+        let e = Exercise {}
+        let sec = 60.0 / rates[r].to_f32()
+        let n = 0u64
+        let held = false
+        let finished = false
+        while n <= 280u64 && !finished {
+            let t = n.to_f32() * MUSIC_DT
+            let beat = t / sec
+            let phase = beat - beat.to_u32().to_f32()
+            let first = !held && t >= 3.0 * sec + 0.13
+            if first { held = true }
+            finished = t >= 7.0 * sec + 0.06
+            let c = VjCue { mode: 3u32, pad: 1u32, phase, period: sec,
+                amount: if finished { 1.0 } else { 0.0 }, marks: if finished { 16u32 } else if held { 4u32 } else { 0u32 } }
+            exercise_tick(mut e, mut c, true, finished, finished, MUSIC_DT)
+            if first { assert c.confirmed == HEARD_HOLD && c.marks & CUE_LATE != 0u32 }
+            if held && !finished {
+                assert approx(c.beats + c.duration, 7.0 - beat, 0.00001)
+                assert c.action == 3u32 && c.marks & FOLLOW_BAR != 0u32
+            }
+            if finished {
+                assert c.confirmed == HEARD_BOOST && c.marks & CUE_LATE != 0u32
+                assert approx(c.progress, t - 7.0 * sec, 0.00001) && c.action == 4u32
+            }
+            n += 1u64
+        }
+        assert held && finished
+    }
+}
+
+// Choose the mode with J or settings, then play the very first cue with the
+// other device. Both devices stay connected throughout the handoff.
+priv fn first_assist_attempt(play_pad: bool, hold: bool) {
+    let v = PerpetualVj.new()
+    let idle = VjInput { connected: 1u32 }
+    rehearsal(mut v, idle, 0.0)
+    v.practice.mode = if hold { 2u32 } else { 1u32 }
+    if play_pad {
+        rehearsal(mut v, VjInput { connected: 1u32, flags: ASSIST }, 0.0)
+    } else {
+        choose_setting(mut v, 1u32)
+    }
+    let first = v.practice.cue
+    assert (first.pad != 0u32) != play_pad && first.beats == 3.0
+    assert first.action == (if !hold { 1u32 } else if play_pad { 2u32 } else { 3u32 })
+    let down = if hold { 90u64 } else { 86u64 }
+    let up = if hold { 210u64 } else { 90u64 }
+    for n in 1..up + 1u64 {
+        let p = idle
+        if play_pad {
+            if n == down { p.pressed = BTN_A }
+            if n >= down && n < up { p.held = BTN_A }
+            if n == up { p.released = BTN_A }
+        } else {
+            if n == down { p.flags |= 1u32 << DROP_DOWN_SHIFT }
+            if n >= down && n < up { p.flags |= 1u32 << DROP_HELD_SHIFT }
+            if n == up { p.flags |= 1u32 << DROP_UP_SHIFT }
+        }
+        rehearsal(mut v, p, (n % 30u64).to_f32() / 30.0)
+        let c = v.practice.cue
+        assert v.manual_hit == (n == up)
+        if n >= down && n < up {
+            assert (c.pad != 0u32) == play_pad && c.trigger == 0.0
+            assert c.action == (if hold { 2u32 } else { 1u32 })
+            assert approx(c.beats + c.duration, (up - n).to_f32() / 30.0, 0.00001)
+            if n == down { assert c.confirmed == (if hold { HEARD_HOLD } else { 0u32 }) }
+        }
+    }
+    let c = v.practice.cue
+    assert c.confirmed == (if hold { HEARD_RELEASE } else { HEARD_TAP })
+    assert c.action == 4u32 && approx(c.progress, 0.0, 0.00001)
+    assert c.marks & (CUE_EARLY | CUE_LATE) == 0u32
+}
+
+test "assist J then Xbox A keeps the first tap and hold targets" {
+    first_assist_attempt(true, false)
+    first_assist_attempt(true, true)
+}
+
+test "assist controller settings then Space keeps the first tap and drops only the RT requirement" {
+    first_assist_attempt(false, false)
+    first_assist_attempt(false, true)
+}
+
+test "assist device changes keep a one-poll tap and a mid-hold palette key cannot erase RT" {
+    let v = PerpetualVj.new()
+    let idle = VjInput { connected: 1u32 }
+    rehearsal(mut v, idle, 0.0)
+    v.practice.mode = 1u32
+    rehearsal(mut v, VjInput { connected: 1u32, flags: ASSIST }, 0.0)
+    for n in 1..90u64 { rehearsal(mut v, idle, (n % 30u64).to_f32() / 30.0) }
+    rehearsal(mut v, manual_tap(2u64), 0.0)
+    assert v.manual_hit && v.practice.cue.confirmed == HEARD_TAP && v.practice.pad
+    choose_setting(mut v, 1u32)
+    assert v.practice.cue.confirmed == 0u32 && v.practice.cue.action == 3u32
+    for n in 1..211u64 {
+        let p = idle
+        if n == 90u64 { p.pressed = BTN_A }
+        if n >= 90u64 && n < 210u64 { p.held = BTN_A }
+        if n == 150u64 { p.palette_next = 1u32 }
+        if n == 210u64 { p.released = BTN_A }
+        rehearsal(mut v, p, (n % 30u64).to_f32() / 30.0)
+        if n == 150u64 {
+            assert v.practice.cue.pad == 1u32 && v.practice.cue.trigger == 1.0
+            assert approx(v.practice.cue.beats + v.practice.cue.duration, 2.0, 0.00001)
+        }
+    }
+    assert v.manual_hit && v.practice.cue.confirmed == NEED_RT && v.burst_palette != 0u32
+    rehearsal(mut v, VjInput { connected: 1u32, toggle_hud: 1u32 }, 0.04)
+    assert v.practice.cue.pad == 0u32 && v.practice.cue.confirmed == 0u32
+    assert v.practice.cue.action == 4u32 && v.practice.cue.trigger == 0.0
+}

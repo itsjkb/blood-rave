@@ -1,0 +1,74 @@
+namespace bloodrave
+
+// The pad's position is the sustained voice. Its difference from the
+// 53 ms smoothed position is a velocity cue, measured without a frame count.
+@derive(Copy)
+pub struct TriggerMotion {
+    pub motion_time: f32 = 0.0
+    pub spring: f32 = 0.0
+    pub recoil: f32 = 0.0
+    pub pump: f32 = 0.0
+    pub ripple_inward: bool = false
+    pub ripple_shift: f32 = 0.0
+    pub inhibit: bool = false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn tick_pressure(mut v: PerpetualVj, dt: f32, alpha: f32) -> f32 {
+    let l = v.pad_lt_target
+    let r = v.pad_rt_target
+    let pull = v.pad_lt
+    let push = v.pad_rt
+    let t = v.trigger
+
+    // Cancel edges are never musical releases. Keep LT working as a live
+    // dimmer even when practice cancels a gesture. Suppress its stored
+    // recoil until the old squeeze has returned to rest.
+    if v.touch.cancelled || v.blackout_target || v.manual_blackout > 0.02 || !v.pad_connected_prev {
+        t.inhibit = l > 0.0 || pull > 0.0
+        t.spring = 0.0
+        t.recoil = 0.0
+        t.pump = 0.0
+        if v.touch.cancelled || !v.pad_connected_prev { v.pad_rt = 0.0 }
+    } else {
+        if l == 0.0 && pull < 0.05 { t.inhibit = false }
+        let strike = smoothstep01((r - push - 0.10) / 0.68)
+        t.pump *= std.f32.exp(-11.5 * dt)
+        if strike > t.pump { t.pump = strike }
+        if t.pump < 0.003 { t.pump = 0.0 }
+
+        // A release already has a reveal and an echo. Never sum an LT
+        // rebound into that hit. RT-first vents into the remaining grip.
+        let open = smoothstep01((pull - l - 0.13) / 0.59)
+        let vent = smoothstep01((push - r - 0.13) / 0.59)
+        let escape = open * (0.64 + 0.36 * r) * (1.0 - l)
+        let collapse = vent * smoothstep01(l / 0.62)
+        let impulse = escape - collapse
+        if t.inhibit || v.drop_sources != 0u32 || v.manual_hit || (v.drop_reveal > 0.0 && v.drop_age < 0.48) || l >= 0.999 {
+            t.spring = 0.0
+            t.recoil = 0.0
+        } else {
+            // Bound the two signed envelopes. A retap replaces the stored
+            // force without resetting motion time or summing flashes.
+            t.spring *= std.f32.exp(-9.5 * dt)
+            if (impulse > 0.0 && impulse > t.spring) || (impulse < 0.0 && impulse < t.spring) {
+                t.spring = impulse
+            }
+            t.recoil = damp_axis(t.recoil, t.spring, 1.0 - std.f32.exp(-25.0 * dt))
+            if t.spring > -0.002 && t.spring < 0.002 { t.spring = 0.0 }
+        }
+    }
+
+    if l >= 0.999 { v.pad_lt = 1.0 }
+    else if v.pad_lt != l { v.pad_lt = damp_axis(v.pad_lt, l, alpha) }
+    if v.pad_rt != r { v.pad_rt = damp_axis(v.pad_rt, r, alpha) }
+
+    // Integrate the rate. Never scale an absolute timestamp, the beat
+    // clock, capture time or the four-beat charge by current pressure.
+    let g = v.pad_lt
+    let free = (1.0 - g) * (1.0 - g)
+    let speed = clamp_f32(1.0 - 0.79*g + free*(0.94*v.pad_rt + 0.52*t.pump) + 0.83*t.recoil, 0.16, 2.52)
+    t.motion_time += dt * speed
+    v.trigger = t
+    speed
+}

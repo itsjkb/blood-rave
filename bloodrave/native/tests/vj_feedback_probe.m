@@ -5,7 +5,7 @@
 // Centering the camera used to turn a missed ray into atan2(0,0). With
 // bilinear feedback a single invalid channel could black out the whole set.
 // Exercise the embedded shader with the host's default fast math settings.
-// The final two sweeps include particle update and draw for the spark band.
+// The final sweeps include particle update and draw for the spark band.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <math.h>
@@ -30,7 +30,7 @@ static id<MTLTexture> target(id<MTLDevice> device, MTLPixelFormat format) {
 
 static id<MTLRenderPipelineState> pipeline(id<MTLLibrary> library, NSString *fragment, MTLPixelFormat format) {
     MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
-    bool particles = [fragment isEqualToString:@"particle_fs"];
+    bool particles = [fragment isEqualToString:@"particle_fs"] || [fragment isEqualToString:@"wake_fs"];
     desc.vertexFunction = [library newFunctionWithName:particles ? @"particle_vs" : @"fullscreen_vs"];
     if (particles) {
         desc.colorAttachments[0].blendingEnabled = YES;
@@ -52,9 +52,10 @@ static id<MTLRenderPipelineState> pipeline(id<MTLLibrary> library, NSString *fra
 
 // The music tests use the same 16,384 seeds as the native host. Keep the
 // original motion and drop tests particle-free to expose missing surfaces.
-enum { seeds = 16384, stops = 9, samples = 24, fixed = 11 };
+enum { seeds = VJ_PARTICLE_COUNT, slots = VJ_TOTAL_PARTICLES, stops = 9, samples = 24, fixed = 11 };
 static void reset_particles(id<MTLBuffer> particles) {
     float (*data)[8] = particles.contents;
+    memset(&data[seeds], 0, VJ_SHED_COUNT * sizeof(*data));
     uint32_t rng = 0x9E3779B9u;
     for (int i = 0; i < seeds; ++i) {
         float r[3];
@@ -117,7 +118,23 @@ static VjFrame music_frame(int pair, int stop, int step, bool isolate) {
         u.snare = step % 2 ? 0.75f : 0.16f;
     }
     if (step == 17) u.fx_flags = 255u << 24;
-    if (step == 18 || step == 19) u.drop_flash = 1.6f;
+    // Carry all three gestures through full blackout and the following morph.
+    // Cycle beat, half-beat and free releases across the nine energy stops.
+    if (step >= 18) {
+        u.drop_age = (step - 18) * u.dt_sec;
+        u.drop_flash = 1.6f * expf(-4.f * u.drop_age);
+        u.drop_scale = 1.f;
+        u.drop_direction = stop % 3 == 0 ? 1.f : stop % 3 == 1 ? -1.f : 0.f;
+        u.drop_reveal = 0.82f;
+        u.drop_overdrive = 0.93f;
+        u.burst_palette = 1 + pair % 8;
+    }
+    // Keep the full stack live through blackout and into the next world.
+    if (step >= 17) {
+        u.surface = u.coat = u.particle_accent = step < 19 ? 1 : .66;
+        u.surface_age = u.coat_age = u.scatter_age = (step - 17) * u.dt_sec;
+        if (step == 17) u.squeeze = .4;
+    }
     if (step == 19) u.blackout = u.invert_pulse = 1;
     if (step >= 20) {
         u.scene_b = (u.scene_a + 1) % 12;
@@ -130,7 +147,7 @@ static VjFrame music_frame(int pair, int stop, int step, bool isolate) {
 }
 
 static id<MTLBuffer> particles;
-static id<MTLRenderPipelineState> sparks;
+static id<MTLRenderPipelineState> sparks, wakes, neutralScene, pressureScene;
 static void draw(id<MTLCommandBuffer> commands, id<MTLRenderPipelineState> state,
                  id<MTLTexture> source, id<MTLTexture> dest, const VjFrame *frame, float headroom, bool drawParticles) {
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -138,6 +155,7 @@ static void draw(id<MTLCommandBuffer> commands, id<MTLRenderPipelineState> state
     pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> enc = [commands renderCommandEncoderWithDescriptor:pass];
+    if (state == neutralScene && vj_pressure_active(frame)) state = pressureScene;
     [enc setRenderPipelineState:state];
     [enc setFragmentBytes:frame length:sizeof(*frame) atIndex:0];
     if (headroom > 0) [enc setFragmentBytes:&headroom length:sizeof(headroom) atIndex:1];
@@ -148,6 +166,10 @@ static void draw(id<MTLCommandBuffer> commands, id<MTLRenderPipelineState> state
         [enc setVertexBuffer:particles offset:0 atIndex:0];
         [enc setVertexBytes:frame length:sizeof(*frame) atIndex:1];
         [enc drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:seeds];
+        if (frame->particle_accent > 0 && frame->blackout < .999f) {
+            [enc setRenderPipelineState:wakes];
+            [enc drawPrimitives:MTLPrimitiveTypePoint vertexStart:seeds vertexCount:VJ_SHED_COUNT];
+        }
     }
     [enc endEncoding];
 }
@@ -167,6 +189,107 @@ static bool check_linear(id<MTLTexture> texture, bool black, float limit) {
         }
     }
     return black ? peak == 0 : peak > 0.001f;
+}
+
+static void advance(id<MTLCommandBuffer> commands, id<MTLComputePipelineState> update,
+                    id<MTLTexture> prev, VjFrame u) {
+    id<MTLComputeCommandEncoder> enc = [commands computeCommandEncoder];
+    [enc setComputePipelineState:update];
+    [enc setBuffer:particles offset:0 atIndex:0];
+    [enc setBytes:&u length:sizeof(u) atIndex:1];
+    [enc setTexture:prev atIndex:0];
+    [enc dispatchThreads:MTLSizeMake(slots, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    [enc endEncoding];
+}
+
+// Changing the X envelope must never redirect or rewind active sparks. Run
+// with live retained light so an accidental gain loop has time to show up.
+static bool flow_test(id<MTLCommandQueue> queue, id<MTLComputePipelineState> update,
+                      id<MTLRenderPipelineState> scene, id<MTLTexture> __strong history[2]) {
+    MTLRegion box = MTLRegionMake2D(0, 0, width, height);
+    static float before[VJ_SHED_COUNT][8];
+    float (*pool)[8] = (float (*)[8])particles.contents + seeds;
+    for (int hz = 30; hz <= 120; hz *= 2) {
+        reset_particles(particles);
+        memset(linearRGB, 0, sizeof(linearRGB));
+        [history[0] replaceRegion:box mipmapLevel:0 withBytes:linearRGB bytesPerRow:width*8];
+        int total = 0, peak = 0, count = 0;
+        double first = 0, last = 0;
+        const int sustain = (hz == 60 ? 30 : 3) * hz;
+        float tail = 0;
+        for (int i = 0; i <= sustain + hz; ++i) @autoreleasepool {
+            VjFrame u = music_frame(17, 8, 8, false);
+            // Blood hands Metal at most 50 ms even through a stalled frame.
+            u.dt_sec = i == sustain+3 ? .05f : 1.f/hz;
+            if (i > sustain) tail += u.dt_sec;
+            u.time_sec += fminf(i,sustain)/hz + tail;
+            u.buildup = .88f;
+            u.feedback = .90f;
+            u.fx_flags = 3; // spiral, long trails
+            bool attack = i == 0 || i == 2 || i == 4 || i == 6 || i == 8
+                       || i == 10 || i == 12 || i == 14 || i == 16;
+            if (i == 2) { // A cleared replacement after a resize
+                memset(linearRGB, 0, sizeof(linearRGB));
+                [history[0] replaceRegion:box mipmapLevel:0 withBytes:linearRGB bytesPerRow:width*8];
+            }
+            if (i == 4) {
+                for (int j = 0; j < pixels; ++j) {
+                    linearRGB[j][0] = NAN;
+                    linearRGB[j][1] = INFINITY;
+                    linearRGB[j][2] = -INFINITY;
+                }
+                [history[0] replaceRegion:box mipmapLevel:0 withBytes:linearRGB bytesPerRow:width*8];
+            }
+            if (i >= 6 && i < 13) {
+                u.scene_b = 8;
+                u.scene_morph = (i - 5) / 7.f;
+            }
+            u.blackout = i == 13;
+            bool cancel = i == 15;
+            u.particle_accent = cancel ? 0 : attack ? 1 : fmaxf(0, .66f-tail/.43f);
+            u.scatter_age = attack ? 0 : (1+i)*u.dt_sec;
+            memcpy(before, pool, sizeof(before));
+            id<MTLCommandBuffer> commands = [queue commandBuffer];
+            advance(commands, update, history[i & 1], u);
+            draw(commands, scene, history[i & 1], history[1-(i & 1)], &u, 0, true);
+            [commands commit];
+            [commands waitUntilCompleted];
+            if (commands.status != MTLCommandBufferStatusCompleted ||
+                !check_linear(history[1-(i & 1)], u.blackout > 0, 65504)) return false;
+            int live = 0, born = 0;
+            for (uint32_t j = 0; j < VJ_SHED_COUNT; ++j) {
+                float *a = before[j], *b = pool[j];
+                for (int k = 0; k < 8; ++k) if (!isfinite(b[k])) return false;
+                if (b[3] > 0) {
+                    ++live;
+                    if (b[2] == 0) ++born;
+                }
+                if (!cancel && u.blackout == 0 && a[2] + u.dt_sec + 1.e-5f < a[3]) {
+                    if (fabsf(b[2] - a[2] - u.dt_sec) > 1.e-5f || b[3] != a[3] ||
+                        b[6] != a[6] || b[7] != a[7] ||
+                        fabsf(b[0]-a[0]-u.dt_sec*b[4]) > 1.e-5f ||
+                        fabsf(b[1]-a[1]-u.dt_sec*b[5]) > 1.e-5f) return false;
+                }
+            }
+            if (live > peak) peak = live;
+            if (i > sustain && tail >= .273f && live) return false;
+            if ((attack && !born) || ((u.blackout > 0 || cancel || !u.particle_accent) && live)
+                || (i > sustain && born) || (i == sustain+1 && !live)) return false;
+            if (i >= hz && i < sustain) {
+                ++count;
+                total += live;
+                double sum = 0;
+                for (int k = 0; k < pixels; ++k)
+                    sum += (float)linearRGB[k][0]+(float)linearRGB[k][1]+(float)linearRGB[k][2];
+                if (i < 2*hz) first += sum;
+                if (i >= sustain-hz) last += sum;
+            }
+        }
+        printf("X at %d Hz, %.1f mean active, %d peak including retaps, final/early HDR %.3f\n",
+               hz, (double)total/count, peak, last/first);
+        if (total < 30*count || total > 120*count || last > 2*first) return false;
+    }
+    return true;
 }
 
 static VjFrame input_frame(int i) {
@@ -234,6 +357,21 @@ static float pixel_change(const uint8_t reference[pixels][4]) {
     return sum / (3.f * pixels);
 }
 
+// Average RGB over 16 × 12 pixel blocks before taking differences.
+// Pinpoint particles and fine wire shifts should not carry the silhouette.
+static float broad_change(const uint8_t reference[pixels][4]) {
+    float change = 0;
+    for (int y=0; y<height; y+=12) for (int x=0; x<width; x+=16) {
+        int delta[3] = {0};
+        for (int j=y; j<y+12; ++j) for (int k=x; k<x+16; ++k) {
+            int pt = j*width+k;
+            for (int c=0; c<3; ++c) delta[c] += (int)clip[pt][c] - reference[pt][c];
+        }
+        change += abs(delta[0])+abs(delta[1])+abs(delta[2]);
+    }
+    return change/(3.f*pixels);
+}
+
 int main(void) {
     @autoreleasepool {
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
@@ -244,7 +382,9 @@ int main(void) {
         id<MTLLibrary> library = [device newLibraryWithSource:source options:[MTLCompileOptions new] error:&error];
         if (!library) { NSLog(@"Shader compilation failed: %@", error); return 2; }
         id<MTLCommandQueue> queue = [device newCommandQueue];
-        id<MTLRenderPipelineState> scene = pipeline(library, @"raymarch_fs", MTLPixelFormatRGBA16Float);
+        neutralScene = pipeline(library, @"raymarch_fs", MTLPixelFormatRGBA16Float);
+        pressureScene = pipeline(library, @"pressure_fs", MTLPixelFormatRGBA16Float);
+        id<MTLRenderPipelineState> scene = neutralScene;
         id<MTLRenderPipelineState> screen = pipeline(library, @"composite_fs", MTLPixelFormatRGBA16Float);
         id<MTLRenderPipelineState> capture = pipeline(library, @"record_fs", MTLPixelFormatBGRA8Unorm);
         id<MTLTexture> history[2] = {target(device, MTLPixelFormatRGBA16Float), target(device, MTLPixelFormatRGBA16Float)};
@@ -257,9 +397,21 @@ int main(void) {
             [library newFunctionWithName:@"update_particles"] error:&error];
         if (!update) { NSLog(@"Particle update pipeline failed: %@", error); return 2; }
         sparks = pipeline(library, @"particle_fs", MTLPixelFormatRGBA16Float);
-        particles = [device newBufferWithLength:seeds * 8 * sizeof(float) options:MTLResourceStorageModeShared];
-        if (!particles) return 2;
-        enum { start = movingFrames + cases * phases, sweep = start + cases * fixed, end = sweep + cases * stops * samples };
+        wakes = pipeline(library, @"wake_fs", MTLPixelFormatRGBA16Float);
+        particles = [device newBufferWithLength:slots * 8 * sizeof(float) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> baseline = [device newBufferWithLength:seeds*8*sizeof(float) options:MTLResourceStorageModeShared];
+        if (!particles || !baseline) return 2;
+        static _Float16 reference[pixels][4];
+        int minLit = pixels, maxLit = 0;
+        int minLocal = pixels, maxLocal = 0, maxShadow = 0;
+        float minLightAttack = 255, minLightHold = 255, minSurfaceGap = 255;
+        enum { start = movingFrames + cases * phases, sweep = start + cases * fixed, tactile = sweep + cases * stops * samples,
+               trials = 10, end = tactile + cases * stops * trials };
+        static _Float16 sharedHistory[pixels][4];
+        static uint8_t voices[5][pixels][4];
+        static float sharedParticles[slots][8];
+        float broadPress = 255, broadHold = 255;
+        float onset[4] = {255,255,255,255}, held[4] = {255,255,255,255}, separation = 255;
         float minChange[fixed] = {0}, earlyRoll = 0, minRatio = INFINITY;
         for (int j = 1; j < fixed; ++j) minChange[j] = 255;
         float minPress = 255, minTap = 255, minHold = 255, minRelease = 255, minDifference = 255, maxTail = 0;
@@ -277,7 +429,38 @@ int main(void) {
             if (i < movingFrames) u = input_frame(i);
             else if (i < start) u = drop_frame(i - movingFrames);
             else if (i < sweep) u = music_frame((i - start) / fixed, 4, (i - start) % fixed, true);
-            else {
+            else if (i >= tactile) {
+                // Snapshot both history and particles. Replay the next frame
+                // from that exact state with no player, then A/B/X/Y, then
+                // the four held states. No app overlay enters these draws.
+                int index = (i - tactile) / trials, j = (i - tactile) % trials;
+                u = music_frame(index / stops, index % stops, 8, false);
+                u.kick = u.snare = u.buildup = .94f;
+                u.bass = u.energy = .9f;
+                u.particle_force = 3.4f;
+                if (!j) {
+                    reset_particles(particles);
+                    memset(linearRGB, 0, sizeof(linearRGB));
+                    [prev replaceRegion:region mipmapLevel:0 withBytes:linearRGB bytesPerRow:width * sizeof(linearRGB[0])];
+                } else {
+                    if (j == 1) {
+                        [prev getBytes:sharedHistory bytesPerRow:width * sizeof(sharedHistory[0]) fromRegion:region mipmapLevel:0];
+                        memcpy(sharedParticles, particles.contents, sizeof(sharedParticles));
+                    } else {
+                        [prev replaceRegion:region mipmapLevel:0 withBytes:sharedHistory bytesPerRow:width * sizeof(sharedHistory[0])];
+                        memcpy(particles.contents, sharedParticles, sizeof(sharedParticles));
+                    }
+                    u.time_sec += u.dt_sec;
+                    u.cam_z += .075f;
+                    float amount = j < 6 ? 1 : .66f;
+                    switch (j) {
+                        case 2: case 6: u.squeeze = j == 2 ? 1 : .4f; u.fx_flags = (j == 2 ? 26u : 154u) << 24; break;
+                        case 3: case 7: u.surface = amount; u.surface_age = j == 3 ? 0 : 1.15f; break;
+                        case 4: case 8: u.particle_accent = amount; u.scatter_age = j == 4 ? 0 : 1.15f; break;
+                        case 5: case 9: u.coat = amount; u.coat_age = j == 5 ? 0 : 1.15f; break;
+                    }
+                }
+            } else {
                 int index = (i - sweep) / samples;
                 u = music_frame(index / stops, index % stops, (i - sweep) % samples, false);
             }
@@ -288,12 +471,21 @@ int main(void) {
                     memset(linearRGB, 0, sizeof(linearRGB));
                     [prev replaceRegion:region mipmapLevel:0 withBytes:linearRGB bytesPerRow:width * sizeof(linearRGB[0])];
                 }
-                id<MTLComputeCommandEncoder> enc = [commands computeCommandEncoder];
-                [enc setComputePipelineState:update];
-                [enc setBuffer:particles offset:0 atIndex:0];
-                [enc setBytes:&u length:sizeof(u) atIndex:1];
-                [enc dispatchThreads:MTLSizeMake(seeds, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-                [enc endEncoding];
+                if (i >= tactile && (i - tactile) % trials == 8) {
+                    // Warm only the short-lived X tail over a constant emitter.
+                    // Restore the original seeds before the matched draw.
+                    memcpy(baseline.contents, sharedParticles, baseline.length);
+                    for (int n=17; n>0; --n) {
+                        VjFrame prior = u;
+                        prior.time_sec -= n*u.dt_sec;
+                        prior.scatter_age -= n*u.dt_sec;
+                        advance(commands, update, prev, prior);
+                    }
+                    id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+                    [blit copyFromBuffer:baseline sourceOffset:0 toBuffer:particles destinationOffset:0 size:baseline.length];
+                    [blit endEncoding];
+                }
+                advance(commands, update, prev, u);
             }
             draw(commands, scene, prev, current, &u, 0, i >= start);
             draw(commands, screen, current, display, &u, 3, false);
@@ -305,7 +497,38 @@ int main(void) {
                 return 2;
             }
             bool black = u.blackout == 1 || u.audio_source == 3;
-            if (!check_linear(current, black, 65504) || !check_linear(display, black, 3)) {
+            if (!check_linear(current, black, 65504)) return 1;
+            if (i >= tactile) {
+                int j = (i - tactile) % trials;
+                if (j == 1) memcpy(reference, linearRGB, sizeof(reference));
+                if (j == 4 || j == 8) {
+                    // Only these three worlds replace part of the scene light
+                    // with local illumination and cast shadows. Keep the strict
+                    // additive-only test for all other particle treatments.
+                    bool lighting = u.scene_a == 0 || u.scene_a == 4 || u.scene_a == 8;
+                    int lit = 0, shadow = 0;
+                    for (int k=0; k<pixels; ++k) {
+                        float delta = 0, darkest = 0;
+                        for (int c=0; c<3; ++c) {
+                            float gain = (float)linearRGB[k][c] - (float)reference[k][c];
+                            darkest = fminf(darkest, gain);
+                            if (!lighting && gain < 0) { fprintf(stderr, "X dimmed the stage at frame %d\n", i); return 1; }
+                            delta = fmaxf(delta, gain);
+                        }
+                        lit += delta > .01f;
+                        shadow += darkest < -.01f;
+                    }
+                    if (lighting) {
+                        if (lit < minLocal) minLocal = lit;
+                        if (lit > maxLocal) maxLocal = lit;
+                        if (shadow > maxShadow) maxShadow = shadow;
+                    } else {
+                        if (lit < minLit) minLit = lit;
+                        if (lit > maxLit) maxLit = lit;
+                    }
+                }
+            }
+            if (!check_linear(display, black, 3)) {
                 fprintf(stderr, "Invalid HDR or display output at frame %d\n", i);
                 return 1;
             }
@@ -317,6 +540,25 @@ int main(void) {
             if (black ? peak != 0 : peak < 8) {
                 fprintf(stderr, "Unexpected recording peak %u at frame %d\n", peak, i);
                 return 1;
+            }
+            if (i >= tactile) {
+                int j = (i - tactile) % trials;
+                if (!j) continue;
+                if (j <= 5) memcpy(voices[j-1], clip, sizeof(clip));
+                if (j > 1) {
+                    if ((j == 4 || j == 8) && (u.scene_a == 0 || u.scene_a == 4 || u.scene_a == 8)) {
+                        float *floor = j == 4 ? &minLightAttack : &minLightHold;
+                        *floor = fminf(*floor, broad_change(voices[0]));
+                        if (j == 4) minSurfaceGap = fminf(minSurfaceGap, pixel_change(voices[2]));
+                    }
+                    if (j == 2) broadPress = fminf(broadPress,broad_change(voices[0]));
+                    if (j == 6) broadHold = fminf(broadHold,broad_change(voices[0]));
+                    float *delta = j < 6 ? onset : held;
+                    int k = (j - 2) % 4;
+                    delta[k] = fminf(delta[k], pixel_change(voices[0]));
+                    if (j < 6) for (int b=1; b<j-1; ++b) separation = fminf(separation,pixel_change(voices[b]));
+                }
+                continue;
             }
             if (i < movingFrames || i >= sweep) continue;
             if (i >= start) {
@@ -359,7 +601,131 @@ int main(void) {
         for (int j = 1; j < fixed; ++j) printf(" %.4f", minChange[j]);
         printf("\nMinimum ratio of peak to early roll change %.3f\n", minRatio);
         printf("Passed %d fixed frames including references and %d retained music frames (%d configurations)\n",
-               sweep - start, end - sweep, cases * stops);
+               sweep - start, tactile - sweep, cases * stops);
+        printf("%d matched tactile frames. Minimum RGB deltas /255 in A B X Y order, attack", end - tactile);
+        for (int j=0; j<4; ++j) printf(" %.3f", onset[j]);
+        printf(", hold");
+        for (int j=0; j<4; ++j) printf(" %.3f", held[j]);
+        printf(", pairwise attack %.3f\n",separation);
+        printf("Nine particle-only worlds, X localized gain >0.01 in %d to %d / %d pixels, no dimming\n",minLit,maxLit,pixels);
+        printf("Jelly/Tunnel/Laser light >0.01 in %d to %d / %d pixels, local shadow max %d. "
+               "Minimum block change at attack %.3f, hold %.3f. Min RGB difference from B %.3f\n",
+               minLocal,maxLocal,pixels,maxShadow,minLightAttack,minLightHold,minSurfaceGap);
+        if (minLocal < pixels/100 || maxLocal > 9*pixels/10 || maxShadow > 9*pixels/10 ||
+            minLightAttack < 1 || minLightHold < .5f || minSurfaceGap < 1) return 1;
+        if (minLit < 20 || maxLit > pixels/5 || onset[2] <= 0 || held[2] <= 0) return 1;
+        for (int j=0; j<4; ++j) if (j != 2 && (onset[j] < 1 || held[j] < .5 || separation < 1)) return 1;
+        // Retain history while moving between the studies and a particle-only
+        // world. Repeat X across the midpoint, then black out during the hold.
+        const int paths[] = {0, 4, 8, 1};
+        for (int src=0; src<4; ++src) for (int dst=0; dst<4; ++dst) if (src != dst) {
+            reset_particles(particles);
+            memset(linearRGB, 0, sizeof(linearRGB));
+            [history[0] replaceRegion:region mipmapLevel:0 withBytes:linearRGB bytesPerRow:width*8];
+            for (int j=0; j<90; ++j) @autoreleasepool {
+                VjFrame u = music_frame(paths[src]*4+dst, 8, 8, false);
+                u.time_sec += j*u.dt_sec;
+                u.cam_z += .04f*j;
+                u.scene_b = paths[dst];
+                u.scene_morph = fminf(1.f, j/48.f);
+                u.scatter_age = (j < 33 ? j%11 : j-22)*u.dt_sec;
+                u.particle_accent = u.scatter_age == 0 ? 1 : fmaxf(0,.66f-fmaxf(0,j-55)/26.f);
+                u.blackout = j >= 37 && j <= 39;
+                id<MTLCommandBuffer> cb = [queue commandBuffer];
+                id<MTLTexture> srcTex = history[j & 1], dstTex = history[1-(j & 1)];
+                advance(cb, update, srcTex, u);
+                draw(cb, scene, srcTex, dstTex, &u, 0, true);
+                draw(cb, screen, dstTex, display, &u, 3, false);
+                draw(cb, capture, dstTex, recording, &u, 0, false);
+                [cb commit];
+                [cb waitUntilCompleted];
+                if (cb.status != MTLCommandBufferStatusCompleted ||
+                    !check_linear(dstTex, u.blackout == 1, 65504) ||
+                    !check_linear(display, u.blackout == 1, 3)) return 1;
+                [recording getBytes:clip bytesPerRow:width*sizeof(clip[0]) fromRegion:region mipmapLevel:0];
+                unsigned peak = 0;
+                for (int k=0; k<pixels; ++k)
+                    for (int c=0; c<3; ++c) if (clip[k][c] > peak) peak = clip[k][c];
+                if (u.blackout == 1 ? peak != 0 : peak < 8) return 1;
+            }
+        }
+        printf("12 directed X transitions, 1080 frames, exact black in scene, display and capture\n");
+        // Pressure stress. These are renderer boundary values, separate
+        // from the Blood trigger tests that exercise filtering and timing.
+        const float lt[] = {0,.2,.57,.57,0,0,.57,.57,.57,1,1,0,0,.38,0,0,0,0,0,0,0,0,0,0};
+        const float rt[] = {0,0,.87,.87,.87,0,.87,0,0,1,.75,1,.66,1,1,0, 0,0,0,0,0,0,0,0};
+        const float recoil[] = {0,0,0,0,.61,.12,0,-.55,-.2,0,0,.56,.2,0,0,0, .0021f,0,0,0,-.0021f,0,0,0};
+        int checked = 0;
+        for (int i=0; i<cases*stops; ++i) {
+            reset_particles(particles);
+            memset(linearRGB,0,sizeof(linearRGB));
+            [history[0] replaceRegion:region mipmapLevel:0 withBytes:linearRGB bytesPerRow:width*8];
+            for (int j=0; j<24; ++j) @autoreleasepool {
+                bool silence = j == 13 || j == 14;
+                VjFrame u = music_frame(i/stops,i%stops,silence ? 13 : 8,false);
+                u.time_sec += j*u.dt_sec;
+                u.clock_sec = u.time_sec;
+                u.cam_z += j*.06f;
+                u.gravity = lt[j];
+                u.bloom_gain = 1+rt[j];
+                u.pump = (j == 2 || j == 9 || j == 14);
+                u.rebound = recoil[j];
+                // Exercise the last signed rebound and pump, then the first
+                // idle frame of each. Only the dimmer is down at j == 22.
+                if (j == 18) u.pump = .0031f;
+                bool active = (j > 0 && j < 15) || j == 16 || j == 18 || j == 20;
+                if (active != vj_pressure_active(&u)) {
+                    fprintf(stderr,"Unexpected pressure variant at frame %d\n",j);
+                    return 1;
+                }
+                u.zoom = 1.f - .35f*lt[j]+.3f*rt[j]*(1.f-lt[j]);
+                u.blackout = (j == 12 || j == 22) ? 1 : lt[j];
+                if (j >= 2 && j <= 12) {
+                    u.particle_accent = j == 2 ? 1 : .66f;
+                    u.scatter_age = (j-2)*u.dt_sec;
+                    u.surface = u.coat = .67f;
+                    u.surface_age = j < 4 ? -j*u.dt_sec : j*u.dt_sec;
+                    u.coat_age = j*u.dt_sec;
+                    u.squeeze = j < 4 ? .61f : 0;
+                    u.fx_flags = j < 4 ? 178u<<24 : 0;
+                    if (j == 4 || j == 11) {
+                        u.drop_reveal = u.drop_overdrive = .85f;
+                        u.drop_flash = 1.55f;
+                    }
+                    if (u.blackout == 1) { u.invert_pulse = 1; u.fx_flags |= 2u<<22; }
+                }
+                id<MTLTexture> src = history[j&1], dst = history[1-(j&1)];
+                id<MTLCommandBuffer> cb = [queue commandBuffer];
+                advance(cb, update, src, u);
+                draw(cb, scene, src, dst, &u, 0, true);
+                draw(cb, screen, dst, display, &u, 3, false);
+                draw(cb, capture, dst, recording, &u, 0, false);
+                [cb commit];
+                [cb waitUntilCompleted];
+                bool black = u.blackout == 1 || silence;
+                if (cb.status != MTLCommandBufferStatusCompleted ||
+                    !check_linear(dst,black,65504) || !check_linear(display,black,3)) {
+                    fprintf(stderr,"Pressure HDR case %d frame %d failed\n",i,j);
+                    return 1;
+                }
+                [recording getBytes:clip bytesPerRow:width*sizeof(clip[0]) fromRegion:region mipmapLevel:0];
+                int peak = 0;
+                for (int k=0;k<pixels;++k) for(int c=0;c<3;++c) if (clip[k][c]>peak) peak=clip[k][c];
+                if (black ? peak!=0 : peak<8) {
+                    fprintf(stderr,"Pressure capture case %d frame %d peak %d failed\n",i,j,peak);
+                    return 1;
+                }
+                ++checked;
+            }
+        }
+        printf("%d pressure frames in %d settings. Finite HDR, exact full LT, manual blackout, live silence and pressure tail switches.\n",
+               checked,cases*stops);
+        if (!flow_test(queue, update, scene, history)) {
+            fprintf(stderr, "X flow continuity or sustained feedback failed\n");
+            return 1;
+        }
+        printf("Minimum A change over a 12x9 block grid, press %.3f, hold %.3f\n",broadPress,broadHold);
+        if (broadPress < 1.0 || broadHold < 1.0) return 1;
         printf("Passed %d moving and %d drop frames on %s (%u embedded bytes)\n",
                movingFrames, cases * phases, device.name.UTF8String, vj_shaders_metal_len);
     }

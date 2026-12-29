@@ -1,5 +1,32 @@
 # Changelog
 
+## [2.3.0] — 2026-12-29
+
+### Expressive Performance
+
+- Play four effects together. A charges and drops, B sends a surface pulse, X draws pearlescent trails and Y temporarily transforms the material. X also lights the Jelly, Tunnel and Laser worlds.
+- Shape the scene with LT and RT pressure, release speed and combinations. Steering, rotation and zoom now ease into motion. After L3 recenters, return any held stick to center to resume.
+- Open Learn with G or hold Menu and release it. J cycles through Off, Pulse, Guided and Conductor. Assistance starts off and stays out of recordings.
+- Toggle the button display and controller vibration independently in settings.
+
+### Controller changes for v2.2 players
+
+This release uses a minor version by exception. Existing Xbox bindings change.
+
+| Action | v2.2 | v2.3 |
+|---|---|---|
+| Next palette | B | View + up |
+| Next color spread | X | View + right |
+| Resume Auto | Y | Tap View |
+| Cycle effects | D-pad | Menu + D-pad |
+| Particle accent | View | X for trails and light |
+
+Use D-pad left/right for worlds and up/down for moods. See the [controller guide](README.md#xbox-controller) for all bindings.
+
+### Known limitations
+
+- Sustained RT can affect frame pacing in Jelly. Physical TV latency and recording sync remain unverified. See [validation notes](bloodrave/native/VALIDATION.md).
+
 ## [2.2.0] — 2026-12-28
 
 ### Musical Intelligence
@@ -51,6 +78,7 @@
 - Kept quiet music visible and improved recovery from stalled audio and controller reconnections.
 - Smoothed camera recentering and rapid world changes. Kept pending audio and video frames through recording shutdown.
 
+[2.3.0]: https://github.com/itsjkb/blood-rave/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/itsjkb/blood-rave/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/itsjkb/blood-rave/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/itsjkb/blood-rave/compare/v1.0.0...v2.0.0

@@ -58,8 +58,23 @@ struct VjFrame {
     float particle_accent;
     float invert_pulse;
     float mood_weights[4];
+    float drop_direction; // +1 forward, -1 lateral, 0 free
+    float drop_reveal;    // deepest LT above half during a hold
+    float drop_overdrive; // RT at release
+    float drop_age;       // seconds from impact
+    float drop_scale;     // 0.60..1.00, already applied to drop_flash
+    uint burst_palette; // 1..8 selects the wave color, zero disables
+    float squeeze, surface, coat, surface_age, scatter_age, coat_age;
+    float gravity, rebound, pump, clock_sec;
 };
-static_assert(sizeof(VjFrame) == 352, "VjFrame must match vj_abi.h");
+static_assert(sizeof(VjFrame) == 416, "VjFrame must match vj_abi.h");
+
+static inline float energy_trigger(constant VjFrame &u) {
+    return saturate(u.bloom_gain - 1.);
+}
+static inline bool has_pressure(constant VjFrame &u) {
+    return u.gravity > 0. || u.bloom_gain > 1. || u.pump > 0. || u.rebound != 0.;
+}
 
 static inline float4 moods(constant VjFrame &u) {
     return float4(u.mood_weights[0], u.mood_weights[1], u.mood_weights[2], u.mood_weights[3]);
@@ -85,6 +100,13 @@ static inline float pressure(constant VjFrame &u) {
     return saturate(u.drop_flash * 0.625);
 }
 
+// The impulse and its smaller echo share pressure. Direction is a short
+// front-loaded gesture, leaving the following beat open for another hit.
+static inline float2 thrust(constant VjFrame &u) {
+    float attack = 1.0 - smoothstep(0.035, 0.32, u.drop_age);
+    return max(float2(u.drop_direction, -u.drop_direction), 0.0) * (attack * pressure(u));
+}
+
 // The synth has its own riser. A real release takes precedence over a roll.
 static inline float roll_tension(constant VjFrame &u) {
     // Ringing snares typically pass through 0.15, 0.35 and 0.60.
@@ -102,7 +124,7 @@ static inline float impact(constant VjFrame &u, float4 w) {
 
 static inline float focal_length(constant VjFrame &u, float4 w) {
     float recoil = beat_gain(w, u.intensity) * 0.085 * u.kick;
-    float focus = 1.0 - 0.19 * charge(u) + 0.12 * impact(u, w);
+    float focus = 1.0 - 0.14 * u.squeeze - 0.19 * charge(u) + 0.12 * impact(u, w);
     return (1.15 - min(recoil, 0.46)) * focus * clamp(u.zoom, 0.65, 1.80);
 }
 
@@ -123,7 +145,7 @@ static inline float3 finite_light(float3 rgb) {
 // and quiet sustained notes without generating light from silence.
 static inline float audio_gate(constant VjFrame &u) {
     float signal = max(max(u.energy, u.input_level), max(u.kick, u.drop_flash));
-    signal = max(signal, charge(u));
+    signal = max(signal, max(charge(u), max(u.surface, max(u.particle_accent, u.coat))));
     signal = max(signal, max(u.bass, 0.54 * u.mid + 0.74 * u.high + 0.44 * u.snare));
     for (uint i = 0; i < 8; ++i) signal = max(signal, u.bands[i]);
     return smoothstep(0.001, 0.012, signal);
@@ -245,12 +267,208 @@ static inline float3 hash31(float p) {
 // =========================================================================
 // PASS 1: 16,384 GPU SOUND-REACTIVE 3D PARTICLES (COMPUTE SHADER)
 // =========================================================================
+// X has its own short-lived points after the 16,384 ordinary seeds. Sample
+// the previous scene only at birth. Later presses can fill vacant slots,
+// but cannot rewind, recolor or redirect a spark already in flight.
+// Position and velocity use screen heights, positive y down, like the lens.
+// pos_life = (x, y, age, lifetime), vel_seed = (vx, vy, packed RGB, curvature).
+static inline float2 unit_or(float2 v, float2 fallback) {
+    return dot(v, v) > 1.e-8 ? v * rsqrt(dot(v, v)) : fallback;
+}
+
+static inline float3 source_light(texture2d<float> scene, float2 p, float2 scale) {
+    constexpr sampler linearSampler(address::clamp_to_edge, filter::linear);
+    return clamp(finite_light(scene.sample(linearSampler, .5 + p * scale, level(0)).rgb), 0., 8.);
+}
+
+static inline float radiance(float3 c) {
+    return dot(c, float3(.30,.48,.22));
+}
+
+// Start on the bell or one of the nine tendrils. Undo jelly_space's turn and tilt,
+// then find the actual lit strand in the retained scene. The search also
+// accounts for the moving lens, surface pulse and camera steering.
+static inline float2 tendril(float2 seed, constant VjFrame &u) {
+    float t = u.time_sec;
+    float draw = roll_tension(u);
+    bool bell = seed.x < .42;
+    float h = .08 + 2.39*saturate((seed.x-.42)/.58);
+    float a = (floor(9. * seed.y) + .5) * (6.2831853 / 9.);
+    float flex = voice(u.bands[2]), flow = voice(u.bands[3]);
+    float pulse = 1. + .075*sin(t*2.6) + u.kick*.17 + voice(u.bands[1])*.13 + pressure(u)*.12;
+    float spread = .84*pulse - h*.14 + (.10+.085*flex)*sin(h*3.1-t*2.5+2.4*flow);
+    float bundle = .14 + .50*exp2(-5.*h) + .04*sin(h*6.+t*5.);
+    float2 drift = h*float2(sin(h*2.15-t*1.8+flow*1.5),cos(t+h*2.4+flow))*(.065+.19*flex);
+    float2 tip = mix(spread, bundle, draw)*float2(cos(a),sin(a)) - drift*(1.-.96*draw);
+    float3 p = float3(tip.x, h, tip.y);
+    if (bell) {
+        float radius = 1.18*pulse*(1.-.28*draw);
+        float angle = (.045+.91*seed.y)*3.14159265;
+        p = radius * float3(cos(angle),-sin(angle)/(1.28+.15*u.kick-.54*draw),0.);
+    }
+    p.yz = rot2(-.24-.12*cos(.48*t))*p.yz;
+    p.xy = rot2((.15-.22*sin(.72*t))*(1.-draw))*p.xy;
+    p += float3(.42*sin(.68*t)-u.cam_x, -.44+.17*cos(.72*t)-u.cam_y,
+                5.48+.74*sin(u.cam_z*.32)-.29*voice(u.bands[0]));
+    return rot2(-u.cam_roll)*p.xy * (focal_length(u, moods(u))/max(1., p.z));
+}
+
+// Along the sampled contour first, then away from it. Pick a world once at
+// birth during morphs. Old sparks finish their arc while new ones take over.
+static inline float3 shed_motion(uint world, float2 p, float2 edge, float fan,
+                                 float side, float roll, float junction, bool bell) {
+    float2 up = rot2(-roll)*float2(0,-1);
+    float2 right = float2(-up.y, up.x);
+    float2 radial = unit_or(p, right);
+    float2 orbit = float2(-radial.y,radial.x);
+    float2 tangent = edge * copysign(1., dot(edge,orbit));
+    float2 axis = abs(dot(edge,up)) > .707 ? up : right;
+    float2 v;
+    float turn = fan;
+    switch (world) {
+        case 0u: // A short corkscrew down the tunnel wall towards the lens.
+            v = radial*(.42+.52*length(p)) + tangent*.22 + orbit*(.20+.17*fan);
+            turn = -.55;
+            break;
+        case 1u: // Flakes shear off the faces of the crystal.
+            v = .52*edge*side + .16*up + .13*fan*right;
+            break;
+        case 2u: // Follow the nearer of the two lattice axes.
+            v = .62*axis*side + .07*edge*fan;
+            break;
+        case 3u:
+            v = .68*orbit + .21*tangent - .18*radial;
+            turn = 2.5;
+            break;
+        case 4u: // Drift sideways from the trailing tentacles, then float.
+            v = right*(.30*side+.06*fan) - up*(.43+.08*fan) + .06*tangent;
+            if (bell) v = right*(.40*side+.045*fan) + up*(.22+.09*fan) + .055*tangent;
+            turn = side*(bell ? -3.0 : 3.2);
+            break;
+        case 5u:
+            v = .28*up + .16*edge*side + .11*right*fan;
+            turn = 2.*fan;
+            break;
+        case 6u:
+            v = .44*edge*side + .23*right;
+            turn = 2.1*fan;
+            break;
+        case 7u:
+            v = .36*edge*side + .11*fan*up;
+            turn = 3.2*fan;
+            break;
+        case 8u: // Follow the beam. Sister sparks diverge at bright crossings.
+            v = rot2(fan*(.055+.32*junction)) * edge * side * .98;
+            turn = -2.7*fan*junction;
+            break;
+        case 9u:
+            v = axis * side * .86;
+            turn = 0.;
+            break;
+        case 10u:
+            v = .38*tangent + .23*orbit + .21*radial*fan;
+            turn = -1.6;
+            break;
+        default: // Eclipse corona
+            v = -.52*orbit - .21*tangent + .10*radial;
+            turn = -1.5;
+            break;
+    }
+    return float3(v, turn);
+}
+
+static inline Particle shed(Particle pt, uint id, constant VjFrame &u, texture2d<float> scene) {
+    if (u.particle_accent <= 0. || u.blackout >= .999) return Particle{};
+    float dt = clamp(u.dt_sec,.001,.05);
+    if (pt.pos_life.z + dt < pt.pos_life.w) {
+        pt.pos_life.z += dt;
+        pt.vel_seed.xy = rot2(-pt.vel_seed.w*dt) * pt.vel_seed.xy;
+        pt.pos_life.xy += pt.vel_seed.xy * dt;
+        return pt;
+    }
+    // Attack, then a slow continuous trickle. The final .65 * .43 seconds
+    // of a release always cover the lifetime of the youngest remaining spark.
+    if (u.particle_accent < .65) return Particle{};
+    bool hit = u.scatter_age == 0.;
+    float clock = fract(u.time_sec*.37) * 653.;
+    uint cluster = u.scene_a == 8u ? id/2u : id;
+    float3 group = hash31(float(cluster)*2.41 + clock);
+    if (group.x >= (hit ? .068 : dt*.27)) return Particle{};
+    float3 seed = hash31(float(id)*.93 + clock + 97.);
+    float3 site = hash31(float(cluster)*3.84 + clock + 11.);
+    uint world = site.z < u.scene_morph ? u.scene_b : u.scene_a;
+    float2 scale = float2(u.height/max(u.width,1.),1.);
+    float2 p = (group.yz-.5) * .88 / scale;
+    if (world == 4u) {
+        p = tendril(group.yz,u);
+    } else if (world == 0u || world == 11u) {
+        float a = group.y * 6.2831853;
+        float2 axis = float2(cos(a),sin(a));
+        float edge = .43 / max(abs(axis.x*scale.x),abs(axis.y));
+        p = axis * mix(.19,edge,group.z);
+    } else if (length(p) < .16) {
+        p += unit_or(p,float2(1,0)) * .15;
+    }
+    float2 border = .47 / scale;
+    p = clamp(p,-border,border);
+    // Find a local luminous contour, not the brightest point in the frame.
+    float2 start = p;
+    float3 pigment = source_light(scene,p,scale);
+    float best = radiance(pigment);
+    for (int j=0; j<8; ++j) {
+        float2 offset = (hash31(site.x*91.+float(j)*3.9).xy-.5) * (world == 4u ? .13 : .18);
+        float3 c = source_light(scene,start+offset,scale);
+        float level = radiance(c);
+        if (level > best) { best = level; pigment = c; p = start+offset; }
+    }
+    // The gradient normal gives the beam or ridge tangent in screen space.
+    float2 dx = float2(.006,0), dy = dx.yx;
+    float2 grad = float2(radiance(source_light(scene,p+dx,scale)-source_light(scene,p-dx,scale)),
+                         radiance(source_light(scene,p+dy,scale)-source_light(scene,p-dy,scale)));
+    float2 edge = unit_or(float2(-grad.y,grad.x),float2(cos(site.y*6.28),sin(site.y*6.28)));
+    float fan = (float(id%2u)-.5)*1.52 + .28*(seed.y-.5);
+    float side = site.y > .5 ? 1. : -1.;
+    // A bright cross-beam has light on both sides of the local axis.
+    float junction = 0.;
+    if (world == 8u) {
+        float2 normal = float2(-edge.y,edge.x)*.018;
+        float across = min(radiance(source_light(scene,p+normal,scale)),
+                           radiance(source_light(scene,p-normal,scale)));
+        junction = smoothstep(.055,.65,best)*smoothstep(.02,.30,across);
+    }
+    // At peak tension the nine tentacles bunch together. Send the motes
+    // off the nearer flank so their tips can clear the luminous column.
+    if (world == 4u) {
+        float across = dot(p,rot2(-u.cam_roll)*float2(1.,0.));
+        float center = (.42*sin(.68*u.time_sec)-u.cam_x)*focal_length(u,moods(u))/5.48;
+        if (abs(across-center) > .015) side = copysign(1.,across-center);
+    }
+    float3 path = shed_motion(world,p,edge,fan,side,u.cam_roll,junction,group.y < .42);
+    float motion = (.65+.64*seed.x) * (.92 + .11*sqrt(u.intensity) + .10*u.mid);
+    float2 velocity = path.xy * motion;
+    // The first frame already has a short wake whose tail touches the source.
+    float2 offset = unit_or(velocity,edge)*(.042+.032*seed.y);
+    float life = .176+.097*seed.y;
+    float peak = max(pigment.r,max(pigment.g,pigment.b));
+    float3 color = pigment / max(peak,.001);
+    color = mix(rim_light(moods(u)),color,smoothstep(.001,.025,peak));
+    // Brightness never controls the number, lifetime or power of the
+    // offspring. Retain the hue only. RGB8 fits exactly in a float.
+    float rgb = dot(round(saturate(color)*255.),float3(1.,256.,65536.));
+    if (world == 4u) rgb = -rgb; // keep the softer Jelly profile through a morph
+    return Particle{float4(p+offset,0.,life),float4(velocity,rgb,path.z)};
+}
+
 kernel void update_particles(
     device Particle *particles [[buffer(0)]],
     constant VjFrame &u [[buffer(1)]],
+    texture2d<float> scene [[texture(0)]],
     uint gid [[thread_position_in_grid]]
 ) {
-    if (gid >= 16384u) return;
+    if (gid >= 16384u) {
+        particles[gid] = shed(particles[gid], gid - 16384u, u, scene);
+        return;
+    }
 
     Particle pt = particles[gid];
     float3 p = pt.pos_life.xyz;
@@ -259,6 +477,9 @@ kernel void update_particles(
     float seed = pt.vel_seed.w;
 
     float dt = clamp(u.dt_sec, 0.001, 0.05);
+    // This motion clock is local to the original 3D particles. The
+    // separate X pool keeps its fixed lifetime and release semantics.
+    dt *= clamp(1.-.64*u.gravity + (1.-u.gravity)*(.62*energy_trigger(u) + .38*u.pump) + .52*u.rebound, .34, 2.2);
     float4 w = moods(u);
     float inten = clamp(u.intensity, 0.4, 2.2);
     float speed = (0.80 + u.energy * 1.25 + u.buildup) * sqrt(inten)
@@ -279,7 +500,7 @@ kernel void update_particles(
     float gather = charge(u);
     float punch = impact(u, w);
     float shock = (u.kick * 2.2 + u.snare * 1.8 + punch * 7.2) * beat_gain(w, inten);
-    float3 radial = float3(p.xy / r, -0.45) * (shock + u.particle_accent * 7.0);
+    float3 radial = float3(p.xy / r, -0.45) * shock;
     // Snare hits add a crisp tangential snap; hi-hats inject electric micro-jitter
     tangent += float3(-p.y / r, p.x / r, 0.0) * (u.snare * 2.8);
     curl += float3(sin(seed * 97.0 + u.time_sec * 18.0), cos(seed * 73.0 - u.time_sec * 16.0), 0.0) * (u.high * 1.4);
@@ -297,6 +518,10 @@ kernel void update_particles(
     attract.xy -= w.w * rail * 2.8;
     v = mix(v, (tangent + curl) * (1.0 - 0.78 * w.w) + attract + float3(0.0, 0.0, z_flow),
             clamp(dt * 4.5, 0.0, 1.0));
+    float2 push = thrust(u);
+    radial.xy *= 1.0 - 0.62 * push.x - 0.49 * push.y;
+    radial.x += push.y * (14.0 + 6.0 * seed);
+    radial.z -= (push.x + 0.6 * u.drop_reveal * punch) * (9.0 + 7.0 * seed);
     v += radial * dt * 5.0;
     p += v * dt * speed;
     p.z -= dt * punch * (6.0 + 8.0 * seed + 4.0 * w.w - 2.5 * w.y);
@@ -982,11 +1207,231 @@ static inline float3 laser_chase(float3 ro, float3 ray, float4 w, constant VjFra
     return (tint * beam + head * (0.45 + pulse * 2.7)) * drive * falloff;
 }
 
-fragment float4 raymarch_fs(
-    FullscreenOut in [[stage_in]],
-    constant VjFrame &u [[buffer(0)]],
-    texture2d<float, access::sample> prev_hdr [[texture(0)]]
-) {
+// A surface coordinate for a travelling pressure crest (B) and a cut
+// through the material (Y). Calculate once at the resolved hit, outside
+// the SDF loop. Each coordinate follows the dominant form of its world.
+static inline float2 contour(uint world, float2 lens, float depth) {
+    float r = length(lens);
+    float z = min(depth, 12.0);
+    float x = lens.x, y = lens.y;
+    if (world == 0u) return float2(1.9*r - .056*z, x + .23*r); // Tunnel ribs
+    if (world == 1u) return float2(2.2*max(abs(x),abs(y)), x-y*.55); // Fractal
+    if (world == 2u) return float2(1.45*(abs(x)+abs(y)), x+y); // Lattice
+    if (world == 3u) return float2(2.5*r + polar_angle(lens)*.31831, x+.2*sin(8*r)); // Vortex
+    if (world == 4u) return float2(1.45*y+.31*sin(7*x+z*.57), x+.18*cos(y*8+z)); // Jelly
+    if (world == 5u) return float2(1.5*y+.55*abs(x)+.09*z, x+.2*sin(y*6)); // Coral
+    if (world == 6u) return float2(.83*r+.13*z, y-.55*x); // Nebula
+    if (world == 7u) return float2(1.9*r+.23*cos(6*polar_angle(lens)), x+.06*z); // Mycelium
+    if (world == 8u) return float2(1.75*y-.58*abs(x), abs(x)*1.3-.43-y*.3); // Laser fan
+    if (world == 9u) return float2(2.2*abs(x)+floor(y*10)*.12, x+floor(y*9)*.071); // Circuit
+    if (world == 10u) return float2(y*1.8+x*.85+.15*sin(z), x-y*.74); // Flux
+    return float2(2.6*r, y+.32*cos(x*5)); // Eclipse limb
+}
+
+// Blend through the selected palette morph. Following the integer source
+// index alone would cause the coating to jump when the morph completes.
+static inline float3 film_dye(float pigment, constant VjFrame &u) {
+    float3 a = spectral_rainbow(pigment + .125*float(u.palette_a));
+    if (u.palette_morph <= 0.0) return a;
+    return mix(a, spectral_rainbow(pigment + .125*float(u.palette_b)), u.palette_morph);
+}
+
+template<bool Pressure>
+static inline float3 play_surface(float3 c, float2 lens, float depth, float glow, float wire,
+                                  constant VjFrame &u) {
+    float2 path = contour(u.scene_a, lens, depth);
+    if (u.scene_morph > .001 && u.scene_b != u.scene_a)
+        path = mix(path, contour(u.scene_b, lens, depth), u.scene_morph);
+    float peak = max(c.x, max(c.y, c.z));
+    float relief = saturate(2.5*wire + 1.15*glow + 1.8*peak);
+    if (u.coat > 0.0) {
+        // Y sweeps a narrow specular reflection across dichroic pigment.
+        // Replace pigment even at peak white. Leave the base palette alone.
+        float travel = 1.0 - exp2(-4.2*u.coat_age);
+        float film = path.y + .044*depth - 1.42*travel;
+        if (Pressure) film += u.gravity * (.122*depth + .27*path.y);
+        float sheen = sin(8.2*film + 1.14*depth - 3.5*u.coat_age);
+        float glint = powr(saturate(.5+.5*sheen), 8.0);
+        float3 dye = film_dye(.54 + .22*film + .12*sheen + .135*u.coat_age, u);
+        float3 chrome = dye * (peak*(.80+.24*sheen) + relief*.24)
+                      + (dye+.36) * (.78*glint*relief + .24*wire);
+        if (Pressure) {
+            float rt = energy_trigger(u);
+            // A deeper glass layer under LT, a hotter narrow glint under RT.
+            chrome *= 1. - .46*u.gravity * (1. - glint);
+            chrome += (dye*.57 + dye.brg*.26 + .17) * relief *
+                      (.24*u.gravity*(1.-sheen) + rt*(.19+.86*glint));
+        }
+        float wipe = 1.0 - smoothstep(-.4,.32,film+.14);
+        c = mix(c, chrome, saturate(u.coat*(.73+.63*wipe)));
+    }
+    if (u.surface > 0.0) {
+        // B blooms at the crest and cuts a dark trough behind it. This reads
+        // through an already bright snare build without buying more exposure.
+        float reach = Pressure ? 1. + .52*u.gravity - .30*energy_trigger(u) : 1.;
+        float wave = fract(path.x * reach - 1.66*u.surface_age + .17);
+        float crest = 1.0-smoothstep(.022,.143,abs(wave-.24));
+        float shoulder = 1.0-smoothstep(.04,.33,abs(wave-.34));
+        float cut = 1.0-smoothstep(.09,.36,abs(wave-.72));
+        float3 ember = mix(float3(1.0,.18,.028), float3(1.0,.91,.56), crest*crest);
+        c *= 1.0 - u.surface*(.77*cut + .41*crest);
+        c += u.surface * ember * ((.36*shoulder + 1.3*crest)*relief + crest*(.08+.4*wire));
+    }
+    return c;
+}
+
+// X lighting study. The scene clock moves the light continuously. Only its
+// strength responds to a new strike, so retriggers never rewind the motion.
+static inline float3 x_worlds(constant VjFrame &u) {
+    return mix(float3(u.scene_a==0u,u.scene_a==4u,u.scene_a==8u),
+               float3(u.scene_b==0u,u.scene_b==4u,u.scene_b==8u),u.scene_morph);
+}
+
+// Project the two banks of short, diverging cones once. Use the same field
+// for shaft scattering and reflections from particles crossing the light.
+static inline float3 x_cones(float2 view, constant VjFrame &u) {
+    float side = copysign(1.,view.x);
+    float time = u.time_sec;
+    float phase = .98*time + side*1.1 + .43*voice(u.bands[3]);
+    float2 fixture = float2(.57+.082*sin(phase),-.365+.058*sin(phase*1.3));
+    float2 q = float2(abs(view.x),view.y) - fixture;
+    float2 aim = float2(-.61+.21*cos(phase),.64);
+    aim *= rsqrt(dot(aim,aim));
+    float along = dot(q,aim);
+    float across = dot(q,float2(aim.y,-aim.x));
+    float reach = .70+.095*sin(phase*1.7);
+    float haze = smoothstep(-.018,.05,along) * (1.-smoothstep(.53*reach,reach,along));
+    haze *= smoothstep(0.,.115,abs(view.x));
+    float pitch = .055 + .235*max(0.,along);
+    float fan = across/pitch;
+    float lane = clamp(round(fan),-1.,1.);
+    float offset = abs(fan-lane);
+    float shaft = exp2(-11.*offset*offset);
+    float dust = .66+.34*sin(along*26. + lane*4. + 2.7*time + sin(54.*across - time));
+    float filament = .5+.5*cos(52.*fan+sin(2.*along-time));
+    float light = haze * shaft * (.35+.29*dust+.21*filament + .54*exp2(-offset*17.));
+    float mouth = exp2(-60.*abs(along)-32.*abs(across));
+    float umbra = haze * (1.-shaft)*(1.-smoothstep(1.,1.65,abs(fan)));
+    return float3(light+mouth,umbra,.5+.43*sin(lane*1.9+phase));
+}
+
+// A local light source replaces part of the reflected color. Limit both
+// its footprint and contribution so it cannot grow through retained history.
+// Keep the lighting path out of the base computation. Inlining it lets
+// Metal reassociate the unlit ray arithmetic, changing idle pixels.
+__attribute__((noinline)) static float3 x_lighting(float3 c, float3 ro, float3 ray, float2 view, float depth,
+                                 float glow, float wire, float hold, constant VjFrame &u) {
+    float3 weight = x_worlds(u);
+    if (max(weight.x,max(weight.y,weight.z)) <= 0.) return c;
+    float3 p = ro + ray*depth;
+    float time = u.time_sec;
+    float strike = 1.-smoothstep(0.,.145,u.scatter_age);
+    float level = saturate(u.particle_accent);
+    float onset = 1. + .64*strike;
+    float amount = level*(1.-hold*.64 + hold*.48*strike);
+    float relief = saturate(1.65*glow+2.7*wire);
+    float3 opal = float3(.045,1.,.81);
+    float3 iris = float3(.45,.095,1.);
+    float3 lit = float3(0.);
+    float shade = 0.;
+
+    if (weight.x > 0.) {
+        // Two submerged lamps skim opposite walls. The near side of each
+        // rib catches a moving caustic while the cavity behind it stays dark.
+        float a = polar_angle(p.xy);
+        float z = p.z - u.cam_z;
+        float wall = smoothstep(.085,.23,length(view)) * smoothstep(.25,.95,depth);
+        float sector = 2.*a + 1.63*time + .32*z + .42*sin(3.*a - .74*time);
+        float graze = smoothstep(-.49,.85,cos(sector));
+        float rib = sin(2.856*p.z + .51*sin(4.*a) + .36*time);
+        float edge = .5+.5*sin(6.*a+.74*z+1.7*time);
+        float ripple = sin(8.*a + 1.12*z - 2.2*time + .7*edge)
+                     + .73*cos(5.*a - .69*z + 1.67*time);
+        float silver = abs(ripple + .15*cos(19.*a - 1.36*z + 1.9*time));
+        float caustic = exp2(-12.*silver) + .38*exp2(-2.6*abs(ripple));
+        float ridge = saturate(.54+.40*rib+.60*wire);
+        float pool = wall*graze*relief;
+        float3 water = mix(iris,opal,.5+.48*sin(.5*sector+.44*rib));
+        float3 reflection = mix(water,float3(.55,.94,1.),.57*caustic);
+        lit += weight.x * pool * onset *
+               (water*(.14+.77*ridge)*(.23+.77*edge) + reflection*caustic*(.40+1.55*ridge));
+        shade += weight.x * wall*relief * (.82*graze+.42*(1.-ridge));
+    }
+
+    if (weight.y > 0.) {
+        // Intersect an ellipsoid in the same moving space as the jelly SDF.
+        // Chord thickness gives the transparent hood an interior backlight,
+        // even through the empty part of the shell between the visible ribs.
+        float draw = roll_tension(u);
+        float3 cell = jelly_space(p,u,draw);
+        float3 origin = jelly_space(ro,u,draw);
+        float3 axis = jelly_space(ro+ray,u,draw)-origin;
+        float pulse = 1.+.075*sin(time*2.6)+u.kick*.17+voice(u.bands[1])*.13+pressure(u)*.12;
+        float radius = 1.18*pulse*(1.-.28*draw);
+        float squash = 1.28+.15*u.kick-.54*draw;
+        origin.y *= squash;
+        axis.y *= squash;
+        float nearest = -dot(origin,axis)/max(.001,dot(axis,axis));
+        float3 q = (origin + nearest*axis)/radius;
+        float r = length(q);
+        float dome = (1.-smoothstep(.91,1.09,r)) * (1.-smoothstep(-.18,.29,q.y));
+        dome *= smoothstep(0.,.82,depth-nearest+radius+1.);
+        float thickness = sqrt(saturate(1.-r*r));
+        float rim = exp2(-19.*abs(r-.96));
+        float meridian = 12.*polar_angle(float2(q.x,thickness+.04)) + q.y*1.66 + .67*time;
+        float vein = .5+.5*cos(meridian);
+        float sill = exp2(-11.*abs(q.y+.04));
+        float scallop = exp2(-4.2*abs(sin(meridian+.24*sin(3.*meridian+time))));
+        float veil = .5+.5*cos(8.1*q.y - 3.4*time + .52*sin(meridian));
+        float heart = exp2(-3.4*dot(q.xy-float2(0.,-.25),q.xy-float2(0.,-.25)));
+        float tide = .5+.5*cos(5.7*cell.y - 7.1*time + 2.*cell.x);
+        float tissue = smoothstep(0.,.40,depth)*relief*(1.-smoothstep(.95,1.56,length(cell.xz)));
+        float fringe = tissue*smoothstep(-.28,.12,cell.y)*(1.-smoothstep(2.68,3.18,cell.y));
+        float down = tide*tide;
+        float3 cap = mix(iris,opal,.10+.62*vein+.23*veil);
+        float3 fire = mix(float3(.19,.085,1.),float3(.10,1.,.83),tide);
+        float inner = thickness*(.21*heart+.05+.19*vein*vein+.28*scallop+.13*veil*vein) + .76*rim;
+        lit += weight.y * onset * (dome * (cap*inner + iris*heart*.11 + opal*(relief*.13+.26*sill) + .22*scallop*heart*float3(.36,.62,1.))
+             + fringe * fire * (.26 + down*1.64 + .31*wire));
+        shade += weight.y * (.52*dome + .78*fringe);
+    }
+
+    if (weight.z > 0.) {
+        float3 bank = x_cones(view,u);
+        float3 tint = mix(float3(.025,1.,.58),float3(.32,.24,1.),bank.z);
+        float volume = (.52+.44*relief+.22*wire) * (.69+.31*smoothstep(1.,6.,depth));
+        lit += weight.z*tint*bank.x*volume*onset;
+        shade += weight.z*(.83*bank.x+.34*bank.y);
+    }
+    return c*(1.-saturate(shade*amount)) + lit*amount;
+}
+
+// Relight existing pigment. The moving caustic cuts across depth inside
+// the smaller silhouette. Never feed an additive white veil into history.
+static inline float3 pressure_light(float3 c, float2 uv, float depth, float glow, float wire,
+                                    constant VjFrame &u) {
+    float g = u.gravity, r = energy_trigger(u);
+    float grip = saturate(g + .62*max(0.,-u.rebound));
+    float trapped = smoothstep(.04,.64,g) * r;
+    float stream = saturate((1.-g)*(1.-g)*(r*.37 + u.pump*.65) + max(0.,u.rebound));
+    float radius = dot(uv,uv);
+    float center = exp2(-10.*radius);
+    float fall = .5 + .5 * sin(36.*radius + 1.14*depth + 5.*u.time_sec);
+    float seam = fall*fall*fall*fall;
+    float edge = saturate(1.4*wire + .62*glow);
+    float3 pigment = c / max(.0001,max(c.r,max(c.g,c.b)));
+    float3 tint = 1. - (.27*grip + .33*trapped + .2*stream)*(1.-pigment);
+    float gain = 1. + grip*(1.02*center - .66 + .31*seam);
+    gain += trapped*center*(.48 + 1.18*seam + .37*edge);
+    gain += stream*(.48*seam*edge - .16);
+    return c * tint * gain;
+}
+
+// Two entry points, one pass. Compile the neutral path without any of
+// the pressure-only calculations, even while B, X or Y is held.
+template<bool Pressure>
+static inline float4 scene_color(FullscreenOut in, constant VjFrame &u,
+                                 texture2d<float, access::sample> prev_hdr) {
     constexpr sampler lin(address::clamp_to_edge, filter::linear);
 
     float4 w = moods(u);
@@ -1004,12 +1449,59 @@ fragment float4 raymarch_fs(
     if (k > 0u) uv = kfold(rot2(u.time_sec * 0.14) * uv, 2.0 + 2.0 * float(k));
     uv = rot2(u.cam_roll) * uv;
     float2 lens = shape_lens(uv, w, hit, u);
+    // A closes the aperture on contact. The existing impact clock then
+    // releases the view through the compressed geometry.
+    // The two sides of a held A converge into a narrow waist. Use the
+    // camera's rolled frame and the world's own moving lens. The field
+    // refracts the actual geometry and later catches light at each fold.
+    float2 fold = float2(0.0);
+    float pinchLight = 0.0;
+    if (u.squeeze > 0.0) {
+        // The aperture collapses along each world's main axis.
+        constexpr float2 pinch[] = {
+            {.16,.16}, {.17,.11}, {.20,.06}, {.13,.13},
+            {.05,.24}, {.09,.20}, {.14,.16}, {.16,.13},
+            {.27,.04}, {.08,.22}, {.23,.08}, {.18,.18}
+        };
+        float2 axis = mix(pinch[min(u.scene_a,11u)],pinch[min(u.scene_b,11u)],u.scene_morph);
+        lens *= 1.0 + u.squeeze * axis;
+        float2 q = mix(uv,lens,.27);
+        float side = abs(q.x);
+        float width = .096 - .061*gather + .062*(u.squeeze-.4);
+        float throat = sqrt(width*width + (.19 + axis.x)*side*side);
+        float breath = sin(side*15.0 + u.time_sec*5.6 + 3.0*gather);
+        float y = q.y + q.x*(axis.x-axis.y)*.6 + .022*breath*side;
+        fold = float2(abs(y)-throat,side);
+        pinchLight = .72 + .28*u.squeeze;
+        lens.y += y * (.38+.60*gather) * exp2(-abs(y)*2.6);
+        lens.y += copysign(.095, y) * smoothstep(.0,.06,abs(y)) * exp2(-14.*abs(fold.x));
+        lens.x *= 1.0 - .15*exp2(-abs(fold.x)*9.);
+    }
+    if (u.surface > 0.0) {
+        float ripple = sin(length(lens) * 22.0 * (Pressure ? 1. + .52*u.gravity - .30*energy_trigger(u) : 1.) - u.surface_age * 13.0);
+        lens *= 1.0 + 0.056 * u.surface * ripple;
+    }
     float3 ro = float3(u.cam_x, u.cam_y, u.cam_z);
     ro.z += punch * (0.38 + 0.16 * w.w - 0.17 * w.y) - 0.16 * gather + 0.29 * voice(u.bands[0]);
+    float2 push = thrust(u);
+    // Offbeat parallax comes from a sidestep and a counter-turn. A reveal
+    // starts deeper even if the player opens LT just after releasing A.
+    ro.x -= 0.88 * push.y;
+    lens.x += 0.13 * push.y;
+    ro.z += 0.58 * push.x - 0.20 * push.y + 0.77 * u.drop_reveal * punch;
+    lens *= 1.0 - 0.13 * push.x;
     float3 rd = normalize(float3(lens, focal_length(u, w)));
     // Transform the ray once into the expanding world. Compensate step size
     // when compressed so narrow geometry still gets sampled.
     float scale = 1.0 - 0.13 * gather + punch * (0.12 + 0.05 * w.x + 0.05 * w.z) + 0.078 * voice(u.bands[1]);
+    // Pressure changes geometry even at the stick zoom limits.
+    if (Pressure) {
+        float g = u.gravity;
+        float open = energy_trigger(u)*(1.-g)*(1.-g);
+        float release = max(0.,u.rebound);
+        scale *= clamp(1. - .19*g + .13*open + .11*u.rebound + .10*u.pump*(1.-g)
+                       + .06*release*punch, .70, 1.37);
+    }
     float3 ray = float3(rd.xy / scale, rd.z);
 
     // Accumulate density near tangencies. Evaluate the palette and pulse once
@@ -1069,6 +1561,45 @@ fragment float4 raymarch_fs(
     current *= 1.0 + gather * (1.25 * focus - 0.54) + punch * (0.38 + 0.32 * bass);
     current += rim_light(w) * (wire * high * punch * 0.21 + gather * focus * (0.055 + 0.48 * glow));
 
+    // Pull the wings of a charged scene into shadow. The release catches
+    // the existing surfaces through depth, leaving the empty regions dark.
+    float load = smoothstep(0.42, 1.0, gather);
+    current *= 1.0 - load * (0.25 - 0.145 * focus);
+    float front = exp2(-0.22 * abs(depth - (7.5 - 14.0 * u.drop_age)));
+    float side = exp2(-9.0 * abs(lens.x + 0.48 - 4.6 * u.drop_age));
+    float light = (push.x + punch * u.drop_reveal) * front + push.y * side * 1.7;
+    current += mix(body_light(w), rim_light(w), 0.68) * (wire + 0.56 * glow)
+             * (0.36 * punch * punch + light * 0.85);
+    if (u.burst_palette != 0u && u.drop_age < 0.82) {
+        // Replace the pigment along a rippling front without changing the
+        // palette morph or applying a second palette step.
+        float distance = length(lens) + 0.022 * depth + 0.035 * sin(7.0 * lens.y + depth);
+        float band = 1.0 - smoothstep(0.02, 0.31, abs(distance - 1.60 * u.drop_age));
+        float3 pigment = palette_single(depth * 0.065 - u.drop_age, u.burst_palette - 1u);
+        float level = max(current.x, max(current.y, current.z));
+        current = mix(current, pigment * (level + 0.26 * glow), band * 0.90 * u.drop_scale);
+    }
+
+    if (u.squeeze > 0.0) {
+        // A moving caustic curls through each lip. Depth relief breaks the
+        // reflected filaments wherever the surface recedes from the opening.
+        float flow = 19.0*fold.y + 8.0*u.time_sec + gather*9.0;
+        float drift = sin(flow+.48*depth);
+        float d = fold.x + .012*drift + .008*sin(depth*1.51 + flow*.37);
+        float falloff = 1.0 - smoothstep(.57,1.12,fold.y);
+        float sheet = exp2(-17.0*abs(d));
+        float filament = exp2(-135.0*abs(d));
+        float flare = exp2(-92.0*abs(d+.045+.025*drift));
+        float3 surf = mix(body_light(w),rim_light(w),.42+.32*drift);
+        float3 light = surf * (.63*sheet + .47*flare) + (.65+.62*surf)*filament;
+        float level = .57 + .38*glow + .47*wire + .32*gather;
+        current *= 1.0 - .63 * pinchLight * smoothstep(.01,.15,d);
+        current += falloff * pinchLight * level * light;
+    }
+    if (u.surface + u.coat > 0.0)
+        current = play_surface<Pressure>(current, lens, depth, glow, wire, u);
+    current *= 1.0 - u.squeeze * (0.35 - 0.45 * focus);
+    if (Pressure) current = pressure_light(current,uv,depth,glow,wire,u);
     // Frame-rate independent history with separate persistence for each mood.
     bool spiral = (u.fx_flags & 0xFu) == 3u;
     float dt = clamp(u.dt_sec, 0.001, 0.05);
@@ -1077,6 +1608,13 @@ fragment float4 raymarch_fs(
     float drive = roll_tension(u);
     float tunnel = mix(float(u.scene_a == 0u), float(u.scene_b == 0u), u.scene_morph);
     pull += tunnel * drive * drive * 6.8;
+    if (Pressure) {
+        float g = u.gravity;
+        // Counter the outward snare flow during compression. Faster RT
+        // pumps briefly pull reflections toward the viewer.
+        pull = pull*(1.-.86*g) - 4.6*g + (1.-g)*(.36*energy_trigger(u)+2.1*u.pump) + 6.8*u.rebound;
+        spin *= 1.-.61*g + .08*energy_trigger(u);
+    }
     float2 fb_uv = rot2(dt * spin) * ((in.uv - 0.5) * (1.0 - dt * pull)) + 0.5;
     current = finite_light(current);
     float3 prev = finite_light(prev_hdr.sample(lin, fb_uv).rgb);
@@ -1084,9 +1622,41 @@ fragment float4 raymarch_fs(
     hold += tunnel * drive * 0.20;
     if (spiral) hold = mix(hold, 0.89, 0.58);
     hold *= 1.0 - punch * (0.74 - 0.33 * w.y);
+    if (Pressure) {
+        // Stretch individual streaks in particle_vs. Shorten the history
+        // of the moving subject to avoid layering multiple silhouettes.
+        float speed = saturate(energy_trigger(u)+.34*u.pump);
+        hold *= (1. - .80*speed) * (1. - .32*u.gravity - .18*abs(u.rebound));
+    }
     hold = pow(clamp(hold, 0.08, 0.93), 60.0 * dt);
+    hold *= 1.0 - .70 * max(max(u.surface, u.coat), u.squeeze);
     float3 blended = mix(current, prev, hold) + current * (0.075 * hold);
+    if (u.particle_accent > 0.) {
+        float3 lit = x_lighting(blended,ro,ray,uv,depth,glow,wire,hold,u);
+        if (Pressure) {
+            float pool = exp2(-dot(uv, uv) * 11.);
+            float focus = u.gravity*(1.-pool)*.78;
+            lit = mix(lit,blended,focus) + max(lit-blended,0.) * (1.14*pool*u.gravity+.24*energy_trigger(u));
+        }
+        blended = lit;
+    }
     return float4(blended * gate, 1.0);
+}
+
+fragment float4 raymarch_fs(
+    FullscreenOut in [[stage_in]],
+    constant VjFrame &u [[buffer(0)]],
+    texture2d<float, access::sample> prev_hdr [[texture(0)]]
+) {
+    return scene_color<false>(in,u,prev_hdr);
+}
+
+fragment float4 pressure_fs(
+    FullscreenOut in [[stage_in]],
+    constant VjFrame &u [[buffer(0)]],
+    texture2d<float, access::sample> prev_hdr [[texture(0)]]
+) {
+    return scene_color<true>(in,u,prev_hdr);
 }
 
 // =========================================================================
@@ -1099,7 +1669,73 @@ struct ParticleOut {
     float alpha;
     float2 axis;
     float streak;
+    float3 wake;
 };
+
+// Project a short, curved wake from the original contact to the moving tip.
+// Its length already includes a contact stroke on the first rendered frame.
+static inline ParticleOut shed_vertex(Particle pt, constant VjFrame &u) {
+    ParticleOut out = {};
+    if (pt.pos_life.w <= 0. || u.blackout >= .999) {
+        out.position.w = -1.;
+        out.point_size = 1.;
+        return out;
+    }
+    float age = pt.pos_life.z;
+    float life = pt.pos_life.w;
+    float variety = saturate((life-.176)/.097);
+    float t = saturate(age/life);
+    float fade = 1. - smoothstep(.24,1.,t);
+    float2 p = pt.pos_life.xy;
+    float2 v = pt.vel_seed.xy;
+    float turn = pt.vel_seed.w * age;
+    bool soft = pt.vel_seed.z < 0.;
+    uint rgb = uint(abs(pt.vel_seed.z));
+    float3 dye = float3(rgb & 255u, (rgb >> 8u) & 255u, rgb >> 16u) / 255.;
+    // Integrate the curved flight backwards to recover the surface contact.
+    // Positive rotation here unwinds the movement in shed().
+    float2 root = rot2(turn)*unit_or(v,float2(1.,0.))*(.042+.032*variety);
+    float2 chord = root + rot2(.5*turn)*v*age*(1.-turn*turn/24.);
+    if (has_pressure(u)) {
+        float g = u.gravity;
+        chord *= 1. - .43*g + (1.-.64*g)*(.88*energy_trigger(u)+.42*u.pump);
+    }
+    float span = length(chord);
+    float2 center = p - .5*chord;
+    float extent = span + .029;
+    out.position = float4(center*float2(2.*u.height/max(1.,u.width),-2.),0.,1.);
+    out.axis = unit_or(chord,float2(1.,0.));
+    out.point_size = max(3.,extent*u.height);
+    out.streak = span/extent;
+    // Keep saturation in the pearl even on a near-white source.
+    float4 w = moods(u);
+    float saturation = max(dye.r,max(dye.g,dye.b)) - min(dye.r,min(dye.g,dye.b));
+    float3 hue = mix(body_light(w),rim_light(w),variety);
+    out.color = mix(dye,hue,.08+.40*(1.-saturation));
+    // Feather, bend and iridescence phase are fixed to this particular wake.
+    out.wake = float3((soft ? .0077 : .0085)*(.68+.60*variety)/extent,
+                      -.34*turn + .027*pt.vel_seed.w, variety);
+    float centerFade = smoothstep(.035,.18,length(p));
+    float persistence = saturate(w.y + .55*float((u.fx_flags & 15u) == 3u));
+    float trail = mix(1.,clamp(60.*u.dt_sec,.48,1.36),persistence);
+    float deposit = mix(1.,.48*trail,persistence);
+    if (age == 0. && u.scatter_age == 0.) deposit = 1.;
+    // Base the veil on the audio envelope, never on its own retained light.
+    float light = soft ? .24+.61*smoothstep(.03,.46,u.energy) : 1.;
+    out.alpha = light * fade * (.46+.54*centerFade) * deposit * (.16+.12*variety);
+    if (has_pressure(u)) {
+        float core = exp2(-9.*dot(p,p));
+        out.alpha *= 1. + u.gravity * (1.32*core-.49) + .29*energy_trigger(u);
+    }
+    float bank = x_worlds(u).z;
+    if (bank > 0.) {
+        float3 beam = x_cones(rot2(u.cam_roll)*center,u);
+        float catchLight = bank*beam.x*u.particle_accent;
+        out.color += float3(.08,.68,.62)*catchLight;
+        out.alpha *= 1.+1.2*catchLight;
+    }
+    return out;
+}
 
 vertex ParticleOut particle_vs(
     const device Particle *particles [[buffer(0)]],
@@ -1107,6 +1743,7 @@ vertex ParticleOut particle_vs(
     uint vid [[vertex_id]]
 ) {
     Particle pt = particles[vid];
+    if (vid >= 16384u) return shed_vertex(pt,u);
     float3 p = pt.pos_life.xyz;
     float life = pt.pos_life.w;
     float seed = pt.vel_seed.w;
@@ -1124,12 +1761,23 @@ vertex ParticleOut particle_vs(
     ndc.x = (xy.x * fov) / (z * aspect);
     ndc.y = -(xy.y * fov) / z;
 
+    // Cull points outside the largest possible footprint (54 px). Keeping
+    // the inverse aspect explicit also preserves the base projection when
+    // Metal folds the perspective divisions under fast math.
+    float2 margin = float2(1./aspect,1.) * (54./max(1.,u.height));
+    if (any(abs(ndc) > 1.+margin)) {
+        ParticleOut empty = {};
+        empty.position.w = -1.;
+        empty.point_size = 1.;
+        return empty;
+    }
     float band = u.bands[vid & 7u];
     float scale_factor = u.height / 1080.0;
     float size = (3.0 + 10.0 * fract(seed * 5.7) + band * 6.0 + u.kick * 4.0)
                * (3.2 / (z + 0.6)) * scale_factor * sqrt(u.zoom);
 
     ParticleOut out;
+    out.wake = float3(0.);
     out.position = float4(ndc, 0.0, 1.0);
     // Partition particles into 3 musical roles:
     //   - Sub/Kick big glowing bass orbs (bands 0..1)
@@ -1141,12 +1789,11 @@ vertex ParticleOut particle_vs(
         : ((role <= 4u) ? max(u.snare, u.mid * 0.72) : max(u.high, band * 0.90));
     float all_sig = max(u.bands[0] * 0.65 + u.bands[1] * 0.35, max(u.kick, max(u.mid * 0.75, max(u.high * 0.80, u.drop_flash))));
     float p_gate = max(0.40 * audio_gate(u), smoothstep(0.04, 0.20, max(perc_drive, all_sig * 0.60)));
-    float accent = u.particle_accent;
     float p_pump = 0.18 + pow(clamp(perc_drive * 0.95 + punch + 0.26 * gather, 0.0, 1.4), 1.35);
     // Reveal more seeds progressively without respawning or changing the particle budget.
     float cluster = smoothstep(0.40, 1.0, sin(47.0 * seed + u.time_sec * 4.8 + 0.61 * z));
     float sparks = voice(u.bands[6]) * cluster * float(role >= 5u);
-    float activity = 0.17 + 0.24 * u.intensity + 0.42 * accent + 0.29 * punch + 0.14 * gather + 0.38 * sparks;
+    float activity = 0.17 + 0.24 * u.intensity + 0.29 * punch + 0.14 * gather + 0.38 * sparks;
     float visible = 1.0 - smoothstep(activity - 0.10, activity + 0.10, seed);
     // High/vocal particles stay pinpoint crisp; bass/kick particles swell big & dramatic
     float size_boost = (role <= 1u)
@@ -1156,19 +1803,63 @@ vertex ParticleOut particle_vs(
     float dist = length(xy);
     out.axis = dist > 0.0001 ? xy / dist : float2(1.0, 0.0);
     out.streak = punch * (0.48 + 0.52 * fract(seed * 7.3)) * saturate(0.5 + dist / z);
-    float trail = out.streak * (5.0 + 24.0 / (1.0 + z)) * max(0.65, scale_factor);
-    out.point_size = clamp(size * size_boost * (0.48 + 0.55 * p_gate + 0.64 * accent) + trail, 1.0, 40.0);
+    float trail = out.streak * (u.drop_scale > 0.0 ? u.drop_scale : 1.0) * (5.0 + 24.0 / (1.0 + z)) * max(0.65, scale_factor);
+    out.point_size = clamp(size * size_boost * (0.48 + 0.55 * p_gate) + trail, 1.0, 40.0);
+    float2 push = thrust(u);
+    float boost = u.drop_overdrive * punch;
+    float sweep = smoothstep(0.0, 0.42, push.y);
+    out.axis = float2(mix(out.axis.x, copysign(1.0, out.axis.x), sweep), out.axis.y * (1.0 - sweep));
+    out.axis = normalize(out.axis);
+    float extension = push.x * 0.46 + push.y * 0.65 + boost * (0.80 + 0.80 * seed);
+    out.streak = min(1.0, out.streak + extension);
+    out.point_size = min(54.0, out.point_size + extension * (4.0 + 27.0 / (1.0 + z)) * max(0.48, scale_factor));
     float3 base_col = palette(float(role) / 8.0 + seed * 0.65 + u.time_sec * 0.14 + band * 0.22, u);
     float spark = (role >= 5u) ? clamp(u.high * 0.50, 0.0, 0.55) : ((role >= 2u) ? clamp(u.snare * 0.40, 0.0, 0.45) : 0.0);
     float3 light = role <= 1u ? body_light(w) : rim_light(w);
     float3 tinted = mix(light, base_col, 0.40 - 0.22 * w.w);
-    out.color = mix(tinted, float3(1.0, 0.98, 0.95), spark) * (p_pump + accent + sparks)
+    out.color = mix(tinted, float3(1.0, 0.98, 0.95), spark) * (p_pump + sparks)
               * (0.68 + punch * 0.74);
+    if (has_pressure(u)) {
+        float run = energy_trigger(u);
+        float tension = u.gravity*run;
+        float stretch = saturate((1.-u.gravity)*(.54*run + .68*u.pump) + max(0.,u.rebound));
+        float scale = stretch*(.51+.49*seed);
+        out.streak = saturate(out.streak + scale);
+        out.point_size = min(54., out.point_size + scale*(6.+38./(z+1.))*max(.4,scale_factor));
+        out.color = mix(out.color, float3(1.,.52,.17) * length(out.color), tension*.73);
+    }
     float fade = smoothstep(0.0, 0.2, life) * (1.0 - smoothstep(0.7, 1.0, life))
                * (1.0 - smoothstep(11.0, 17.5, z)) * smoothstep(0.25, 0.8, z);
-    out.alpha = visible * fade * max(p_gate, sparks) * (0.10 + 0.32 * perc_drive + 0.14 * band + 0.22 * accent + 0.18 * punch + 0.32 * sparks);
+    out.alpha = visible * fade * max(p_gate, sparks) * (0.10 + 0.32 * perc_drive + 0.14 * band + 0.18 * punch + 0.32 * sparks);
+    if (u.coat > 0.0) {
+        float3 pigment = film_dye(.54+.17*ndc.x+.14*u.coat_age, u);
+        out.color = mix(out.color, pigment * length(out.color), u.coat*.82);
+    }
     if (out.alpha <= 0.0 || u.blackout >= 0.999) out.position.w = -1.0;
     return out;
+}
+
+fragment float4 wake_fs(
+    ParticleOut in [[stage_in]],
+    float2 pcoord [[point_coord]]
+) {
+    float2 d = pcoord * 2.0 - 1.0;
+    float across = dot(d, float2(-in.axis.y, in.axis.x));
+    float along = dot(d, in.axis);
+    // A little reflected color travels across the gauze. A soft taper
+    // at both ends avoids the bright dots and hard tips of a spark.
+    float alongWake = along/in.streak;
+    if (abs(alongWake) >= 1.) discard_fragment();
+    float arc = (1.-alongWake*alongWake);
+    float wave = arc*(in.wake.y+.050*sin(3.*alongWake+6.28*in.wake.z));
+    float y = (across-wave)/(in.wake.x*(1.-.40*alongWake));
+    float soft = exp2(-1.35*y*y);
+    float sheen = exp2(-5.*(y+.34*alongWake)*(y+.34*alongWake));
+    float veil = sqrt(arc)*(.62*soft+.25*sheen+.13*exp2(-.25*y*y));
+    float phase = sin(2.5*alongWake + .68*y + 5.*in.wake.z);
+    float3 dye = in.color;
+    float3 pearl = saturate(dye + .44*phase*(dye.gbr-dye.brg) + .07*sheen);
+    return float4(pearl, in.alpha*veil);
 }
 
 fragment float4 particle_fs(
@@ -1268,7 +1959,7 @@ static inline float3 composite(FullscreenOut in, constant VjFrame &u,
     // Bloom follows the scene's highlights. RT can also lift a quiet line.
     float rt = clamp(u.bloom_gain, 1.0, 2.0);
     float drive = smoothstep(0.12, 0.88, max(u.kick, u.bass * 0.85 + u.drop_flash));
-    drive = max(drive, (rt - 1.0) * 0.68);
+    drive = max(drive, (rt - 1.0) * 0.31);
     if (drive > 0.01) {
         float radius = (1.5 + 2.5 * drive + 4.0 * w.y + punch * (3.0 + 4.5 * w.y)) * max(0.5, u.height / 1080.0);
         float3 bloom = float3(0.0);
@@ -1278,6 +1969,8 @@ static inline float3 composite(FullscreenOut in, constant VjFrame &u,
             float3 s = hdr.sample(lin, uv + off).rgb;
             bloom += s * smoothstep(0.06, 0.72, max(s.r, max(s.g, s.b)));
         }
+        // Midtones keep their edge detail through repeated RT pumps.
+        rt = 1. - (rt-1.)*.28;
         col += bloom * (drive * rt * (0.035 + 0.022 * w.y - 0.015 * w.w + 0.03 * punch));
     }
 
@@ -1288,7 +1981,7 @@ static inline float3 composite(FullscreenOut in, constant VjFrame &u,
     float invert = saturate(u.invert_pulse);
     if (fx_strobe == 1u) {
         float pulse = smoothstep(0.55, 0.98, max(u.kick, max(u.snare * 0.95, u.drop_flash)));
-        col += palette(u.time_sec * 0.5, u) * pulse * step(0.5, fract(u.time_sec * 16.0)) * 0.42;
+        col += palette(u.clock_sec * 0.5, u) * pulse * step(0.5, fract(u.clock_sec * 16.0)) * 0.42;
     } else if (fx_strobe == 2u) {
         float punch = smoothstep(0.50, 0.95, max(u.snare, max(u.drop_flash, u.kick * 0.92)));
         invert = max(invert, punch * 0.85);

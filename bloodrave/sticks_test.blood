@@ -1,0 +1,194 @@
+namespace bloodrave
+
+priv fn stick_sample(mut v: PerpetualVj, p: VjInput, dt: f32) -> VjFrame {
+    play_frame(mut v, p, AudioMetrics { audio_source: 2u32, bpm_x10: 1200u32 }, dt)
+}
+
+priv fn check_steering(hz: u64) {
+    let dt = 1.0 / hz.to_f32()
+    let v = PerpetualVj.new()
+    let ref = PerpetualVj.new()
+    let rest = VjInput { connected: 1u32 }
+    let _ = stick_sample(mut v, rest, dt)
+    let _ = stick_sample(mut ref, rest, dt)
+    let _ = stick_sample(mut v, VjInput { connected: 1u32, lx: 0.15, rx: 0.09, ry: 0.11 }, dt)
+    let _ = stick_sample(mut ref, rest, dt)
+    assert v.pad_lx == 0.0 && v.pad_rx == 0.0 && v.zoom == 1.0
+    let _ = stick_sample(mut v, VjInput { connected: 1u32, lx: 0.25 }, dt)
+    let _ = stick_sample(mut ref, rest, dt)
+    assert v.pad_lx > 0.007 && v.pad_lx < 0.055
+    let n = hz * 3u64 / 10u64
+    for _i in 0..n {
+        let _ = stick_sample(mut v, VjInput { connected: 1u32, lx: 1.0 }, dt)
+        let _ = stick_sample(mut ref, rest, dt)
+    }
+    assert v.pad_lx > 0.998
+    let _ = stick_sample(mut v, VjInput { connected: 1u32, lx: -1.0 }, dt)
+    let _ = stick_sample(mut ref, rest, dt)
+    assert v.pad_lx > 0.35
+    for _i in 0..n {
+        let x = v.pad_lx
+        let _ = stick_sample(mut v, VjInput { connected: 1u32, lx: -1.0 }, dt)
+        let _ = stick_sample(mut ref, rest, dt)
+        assert v.pad_lx <= x && v.pad_lx >= -1.0
+    }
+    assert v.pad_lx < -0.998
+    for i in 0..hz {
+        let theta = TAU * i.to_f32() * dt
+        let _ = stick_sample(mut v, VjInput { connected: 1u32, lx: std.f32.cos(theta), ly: std.f32.sin(theta) }, dt)
+        let _ = stick_sample(mut ref, rest, dt)
+        let mag2 = v.pad_lx * v.pad_lx + v.pad_ly * v.pad_ly
+        if i > hz / 3u64 { assert mag2 > 0.89 && mag2 < 1.001 }
+    }
+    for _i in 0..n {
+        let _ = stick_sample(mut v, rest, dt)
+        let _ = stick_sample(mut ref, rest, dt)
+    }
+    assert v.auto_vj && v.cam_x == ref.cam_x && v.cam_y == ref.cam_y && v.cam_z == ref.cam_z
+}
+
+priv fn check_lens(hz: u64) {
+    let dt = 1.0 / hz.to_f32()
+    let v = PerpetualVj.new()
+    let rest = VjInput { connected: 1u32 }
+    let _ = stick_sample(mut v, rest, dt)
+    let n = hz * 3u64 / 10u64
+    for _i in 0..n {
+        let f = stick_sample(mut v, VjInput { connected: 1u32, rx: 0.15, ry: 0.80 }, dt)
+        assert v.pad_rx == 0.0 && f.zoom > 1.0 && f.zoom <= 1.8
+    }
+    let (_, vertical) = radial_deadzone(0.0, 0.80, STICK_DEADZONE)
+    assert approx(v.zoom, 1.0 + vertical * 0.80, 0.001)
+    for _i in 0..n {
+        let f = stick_sample(mut v, VjInput { connected: 1u32, rx: -0.19, ry: -0.84 }, dt)
+        assert v.pad_rx == 0.0 && f.zoom >= 0.65 && f.zoom <= 1.8
+    }
+    assert v.zoom < 0.76
+    for _i in 0..n {
+        let _ = stick_sample(mut v, VjInput { connected: 1u32, rx: 0.60, ry: 0.80 }, dt)
+    }
+    assert approx(v.pad_rx, 0.60, 0.001) && approx(v.zoom, 1.64, 0.001)
+    for _i in 0..n {
+        let _ = stick_sample(mut v, rest, dt)
+    }
+    assert v.pad_rx == 0.0 && v.pad_ry == 0.0 && v.zoom == 1.0
+    for sign in 0..2u64 {
+        let dir = if sign == 0u64 { 1.0 } else { -1.0 }
+        for _i in 0..n {
+            let start = v.cam_roll
+            let _ = stick_sample(mut v, VjInput { connected: 1u32, rx: dir, rt: 1.0 }, dt)
+            assert approx(v.cam_roll, start, PI*dt + 0.00001)
+        }
+        let before = v.cam_roll
+        let _ = stick_sample(mut v, VjInput { connected: 1u32, rx: dir }, dt)
+        assert approx((v.cam_roll - before) / dt, dir * PI, 0.002)
+        for _i in 0..(2u64*n) {
+            let _ = stick_sample(mut v, VjInput { connected: 1u32, ry: dir }, dt)
+        }
+        if dir > 0.0 { assert approx(v.zoom, 1.80, 0.00001) }
+        else { assert approx(v.zoom, 0.65, 0.00001) }
+    }
+}
+
+test "sticks steering, circle, reversal and return to Auto at 30/60/120 Hz" {
+    check_steering(30u64)
+    check_steering(60u64)
+    check_steering(120u64)
+}
+
+test "sticks zoom protection, intentional diagonals and roll cap at 30/60/120 Hz" {
+    check_lens(30u64)
+    check_lens(60u64)
+    check_lens(120u64)
+}
+
+test "sticks integrated roll on a 100ms flick survives rate changes and a hitch" {
+    for mode in 0..4u64 {
+        let v = PerpetualVj.new()
+        let hz = if mode == 3u64 { 20u64 } else { 30u64 << mode }
+        let dt = 1.0 / hz.to_f32()
+        let sum = 0.0
+        for i in 0..hz {
+            v.pad_rx_target = if i < hz / 10u64 { 0.50 } else { 0.0 }
+            sum += dt * move_sticks(mut v, dt, 0.0)
+        }
+        assert approx(sum, 0.050, 0.00006)
+        assert v.pad_rx == 0.0 && move_sticks(mut v, dt, 0.0) == 0.0
+    }
+}
+
+test "sticks held recenter, cancel, disconnect, stale reconnect and R3" {
+    let v = PerpetualVj.new()
+    let rest = VjInput { connected: 1u32 }
+    let _ = stick_sample(mut v, rest, MUSIC_DT)
+    let active = VjInput { connected: 1u32, lx: -0.82, ly: 0.43, rx: -0.65, ry: 0.64 }
+    for mode in 0..3u64 {
+        for _i in 0..30u64 { let _ = stick_sample(mut v, active, MUSIC_DT) }
+        assert v.pad_rx < -0.4 && v.zoom > 1.4
+        let p = active
+        if mode == 0u64 {
+            p.held = BTN_L3
+            p.pressed = BTN_L3 | BTN_R3
+            let _ = stick_sample(mut v, p, MUSIC_DT)
+            assert v.fx_edge == 1u32
+            p.pressed = 0u32
+            p.held = 0u32
+            p.released = BTN_L3 | BTN_R3
+        } else if mode == 1u64 {
+            p.flags = DROP_CANCEL
+        } else {
+            p.connected = 0u32
+        }
+        let _ = stick_sample(mut v, p, MUSIC_DT)
+        assert v.pad_rx == 0.0
+        for _i in 0..20u64 { let _ = stick_sample(mut v, active, MUSIC_DT) }
+        assert v.pad_lx == 0.0 && v.pad_ly == 0.0 && v.pad_rx == 0.0 && v.zoom == 1.0
+        if mode == 0u64 { assert approx(v.cam_roll, 0.0, 0.03) }
+        let _ = stick_sample(mut v, rest, MUSIC_DT)
+    }
+    active.lt = 1.0
+    active.rt = 1.0
+    let f = stick_sample(mut v, active, MUSIC_DT)
+    assert f.blackout == 1.0 && f.auto_vj == 1u32
+}
+
+test "sticks and fresh mouse input crossfade without summing displacements" {
+    let v = PerpetualVj.new()
+    v.auto_vj = false
+    v.auto_blend = 0.0
+    let _ = stick_sample(mut v, VjInput { connected: 1u32 }, MUSIC_DT)
+    let p = VjInput { connected: 1u32, lx: 1.0 }
+    for _i in 0..22u64 { let _ = stick_sample(mut v, p, MUSIC_DT) }
+    p.lx = 0.0
+    p.flags = 1u32
+    p.pointer_x = 1.0
+    for _i in 0..20u64 {
+        let f = stick_sample(mut v, p, MUSIC_DT)
+        assert f.cam_x >= 0.749 && f.cam_x <= 1.0
+    }
+    p.lx = -1.0
+    let f = stick_sample(mut v, p, MUSIC_DT)
+    assert f.cam_x > 0.45 && f.cam_x < 0.75
+    assert v.steer_x == 0.0 && v.ptr_suppressed
+}
+
+test "sticks steady zoom rejects sideways jitter and opens smoothly toward diagonals" {
+    let (_, depth) = right_stick(0.0, 0.8)
+    let before = 0.0
+    for n in 0..601u64 {
+        let x = n.to_f32() / 1000.0
+        let (turn, zoom) = right_stick(x, 0.8)
+        let (back, out) = right_stick(-x, -0.8)
+        assert approx(turn, -back, 0.00001) && approx(zoom, -out, 0.00001)
+        if n <= 192u64 { assert turn == 0.0 && approx(zoom, depth, 0.00001) }
+        if n >= 440u64 {
+            let (rx, ry) = radial_deadzone(x, 0.8, STICK_DEADZONE)
+            assert approx(turn, rx, 0.00001) && approx(zoom, ry, 0.00001)
+        }
+        assert turn >= before && turn - before < 0.0025
+        before = turn
+    }
+    // Slightly outside the radial cutoff with both components below 15%.
+    let (tiny_roll, tiny_zoom) = right_stick(0.03, 0.149)
+    assert tiny_roll == 0.0 && tiny_zoom > 0.0
+}

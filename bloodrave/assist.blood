@@ -1,0 +1,292 @@
+/// Beat-aligned listening and cues. These values only go to the AppKit view.
+namespace bloodrave
+
+pub const HEARD_DIM: u32 = 35u32
+pub const NEED_DIM: u32 = 36u32
+pub const NEED_CENTER: u32 = 37u32
+pub const HEARD_CENTER: u32 = 38u32
+pub const HEARD_MOVE: u32 = 39u32
+pub const ON_TARGET: u32 = 4096u32 // The tutorial uses this bit only while open.
+pub const OPEN_LT: u32 = 40u32
+pub const EASE_LT: u32 = 41u32
+pub const OPENING_LT: u32 = 42u32
+priv const RELEASE_SLOP_SEC: f32 = 0.10001
+
+// 1 tap, 2 hold, 3 hold with RT, 4 rest, 5 hold with LT,
+// 6/7 steer left/right, 8/9 zoom in/out. A stick always plays solo.
+pub struct Exercise {
+    pub mode: u32 = 0u32
+    pub pad: bool = false
+    pub phase: f32 = 0.0
+    pub period: f32 = 0.0
+    pub opacity: f32 = 0.0
+    pub action: u32 = 0u32
+    pub beats: f32 = 0.0
+    pub engaged: bool = false
+    pub result: Feedback = Feedback {}
+    pub face: u32 = BTN_A
+    pub phrase: u32 = 0u32
+    pub pressure: bool = false
+    pub stick_busy: bool = false
+    pub previous_contact: bool = false
+    pub rt_gap: f32 = 1.0
+    pub drums: f32 = 0.0
+    pub backbeat: f32 = 0.0
+    pub hats: f32 = 0.0
+    pub body: f32 = 0.0
+}
+
+priv fn accent_memory(previous: f32, pulse: f32, decay: f32) -> f32 {
+    let tail = previous * decay
+    if pulse > tail { pulse } else { tail }
+}
+
+priv fn listen(mut e: Exercise, m: AudioMetrics, dt: f32, period: f32) {
+    // Retain short onsets for roughly two beats. A sustained midrange
+    // must build up, so a single sharp snare doesn't paint the next cue.
+    let decay = std.f32.exp(-0.58 * dt / period)
+    e.drums = accent_memory(e.drums, m.kick, decay)
+    e.backbeat = accent_memory(e.backbeat, m.snare, decay)
+    e.hats = accent_memory(e.hats, m.high, decay)
+    e.body += (clamp_f32(m.mid,0.0,1.0) - e.body) * (1.0 - std.f32.exp(-1.45 * dt / period))
+}
+
+priv fn bias_voice(level: f32, face: u32, previous: u32) -> f32 {
+    // When two voices have similar weight, make room for the other one.
+    if face == previous { level * 0.62 } else { level }
+}
+
+priv fn leading_voice(e: Exercise) -> u32 {
+    let last = if e.phrase == 0u32 { 0u32 } else { e.face }
+    let a = bias_voice(e.drums, BTN_A, last)
+    let b = bias_voice(e.backbeat, BTN_B, last)
+    let x = bias_voice(e.hats, BTN_X, last)
+    let y = bias_voice(e.body, BTN_Y, last)
+    if a + b + x + y < 0.035 { return 1u32 << (e.phrase % 4u32) }
+    if a >= b && a >= x && a >= y { BTN_A }
+    else if b >= x && b >= y { BTN_B }
+    else if x >= y { BTN_X } else { BTN_Y }
+}
+
+priv fn schedule(mut e: Exercise) {
+    // Commit once, never chase a later transient with a moving target.
+    e.beats = 3.0 - e.phase
+    e.engaged = false
+    e.pressure = false
+    e.stick_busy = false
+    e.previous_contact = false
+    e.rt_gap = 1.0
+    e.result = Feedback {}
+    let n = e.phrase % 8u32
+    e.face = leading_voice(e)
+    if e.mode == 2u32 {
+        e.action = if e.face == BTN_Y || (n % 3u32 == 1u32 && e.face != BTN_A) { 2u32 } else { 1u32 }
+    } else {
+        // Face, pressure, release. No right-thumb chord with the right
+        // stick. Alternate directions on successive passes through the set.
+        let side = (e.phrase / 8u32) % 2u32
+        e.action = 2u32
+        if n == 0u32 || n == 4u32 {
+            e.face = BTN_A
+            if e.pad { e.action = if n == 0u32 { 3u32 } else { 5u32 } }
+        } else if n == 1u32 {
+            e.face = BTN_B
+            if e.pad { e.action = 5u32 }
+        } else if n == 3u32 || n == 5u32 {
+            e.face = if n == 3u32 { BTN_X } else { BTN_Y }
+            if e.pad { e.action = 3u32 }
+        } else if e.pad && (n == 2u32 || n == 6u32) {
+            e.face = 0u32
+            e.action = (if n == 2u32 { 6u32 } else { 8u32 }) + side
+        } else { e.action = 1u32 }
+    }
+    e.phrase = (e.phrase % 16u32) + 1u32
+}
+
+priv fn cue_duration(e: Exercise) -> f32 {
+    if e.action == 1u32 || e.action == 4u32 { 0.0 }
+    else if e.face == BTN_A { 4.0 } else { 2.0 }
+}
+
+priv fn cue_level(action: u32, lt: f32, rt: f32, lx: f32, ly: f32, rx: f32, ry: f32) -> f32 {
+    if action == 3u32 { return rt }
+    if action == 5u32 { return lt }
+    if action < 6u32 { return 0.0 }
+    let horizontal = action <= 7u32
+    let axis = if horizontal { lx } else { ry }
+    let other = if horizontal { ly } else { rx }
+    // Zero means truly centered on both axes. Sideways motion cannot
+    // accidentally count as centering the stick at the release marker.
+    if axis == 0.0 && other != 0.0 { return -1.0 }
+    if action == 6u32 || action == 9u32 { -axis } else { axis }
+}
+
+priv fn exercise_tick(mut e: Exercise, mut cue: VjCue, reliable: bool, hit: bool, charged: bool, dt: f32) {
+    if cue.mode == 0u32 {
+        if e.mode != 0u32 || e.opacity > 0.0 { e = Exercise {} }
+        return
+    }
+    let pad = cue.pad != 0u32
+    if reliable && cue.mode >= 2u32 && (cue.marks & (DIM_HELD | 1u32)) == (DIM_HELD | 1u32) {
+        // LT at the stop hides every pixel. Discard this interaction but
+        // retain the next phrase index even across a long, multi-beat pull.
+        let keep = e.mode == cue.mode
+        let hint = keep && (e.action == 5u32 || (e.result.code == EASE_LT && e.result.remaining > 0.0))
+        e = Exercise { mode: cue.mode, pad, phase: cue.phase, period: cue.period, opacity: 1.0,
+            action: 4u32, beats: 5.0 - cue.phase, face: e.face,
+            phrase: if keep { e.phrase } else { 0u32 },
+            result: if hint { response(EASE_LT,0.0) } else { Feedback {} } }
+        cue.strength = 0.0
+        return
+    }
+    if !reliable || (cue.marks & 1u32) != 0u32 {
+        // Fade beat ticks only. Never leave a speculative target on screen.
+        e = Exercise { phase: e.phase, opacity: clamp_f32(e.opacity - dt * 5.0, 0.0, 1.0) }
+        cue.strength = e.opacity
+        cue.phase = e.phase
+        return
+    }
+    let delta = cue.phase - e.phase
+    if delta < -0.5 { delta += 1.0 }
+    let reset = e.mode != cue.mode || delta < -0.001 || delta > 0.45
+        || cue.period < e.period * 0.90 || cue.period > e.period * 1.10
+    e.phase = cue.phase
+    e.period = cue.period
+    e.pad = pad
+    e.mode = cue.mode
+    e.opacity = clamp_f32(e.opacity + dt * 7.0, 0.0, 1.0)
+    cue.strength = e.opacity
+    if cue.mode == 1u32 {
+        e.action = 0u32
+        e.result = Feedback {}
+        return
+    }
+    if reset {
+        e.phrase = 0u32
+        schedule(mut e)
+    } else {
+        // A first tap from another device can answer the original cue.
+        // Drop impossible modifiers. Never add a new one mid-gesture.
+        if !pad {
+            if e.action == 3u32 || e.action == 5u32 { e.action = 2u32 }
+            if e.action >= 6u32 {
+                e.action = 4u32
+                e.beats = 5.0 - e.phase
+                e.engaged = false
+                e.result = Feedback {}
+            }
+            if e.result.code == NEED_RT || e.result.code >= HEARD_DIM { e.result = Feedback {} }
+        }
+        e.beats -= delta
+    }
+    e.result.remaining -= dt
+    let stick = e.action >= 6u32
+    let drop = e.face == BTN_A
+    let strikes = (cue.marks >> 21u32) & FACES
+    let down = (cue.marks >> 25u32) & FACES
+    let occupied = down != 0u32 || (cue.marks & 4u32) != 0u32
+    let held = if stick { cue.amount != 0.0 } else if drop { (cue.marks & 4u32) != 0u32 } else { (down & e.face) != 0u32 }
+    // A bar needs a fresh contact on its own voice. A different button
+    // or an earlier touch never moves or erases the scheduled target.
+    let fresh = !e.previous_contact || (strikes & e.face) != 0u32
+    e.previous_contact = held
+    let strike = if drop { hit } else { (strikes & e.face) != 0u32 }
+    let duration = cue_duration(e)
+    let bar = duration > 0.0
+    let start = -e.beats * e.period
+    let finish = -(e.beats + duration) * e.period
+    let near = start >= -0.16001 && start <= 0.16001
+    let rest = false
+    let on_target = false
+    if e.action == 4u32 {
+        // Free taps clear old labels. They never move the next downbeat.
+        if (hit || strikes != 0u32) && e.result.code != EASE_LT { e.result = Feedback {} }
+        if e.result.code == OPENING_LT {
+            // The face has already landed. Keep its exact event time and
+            // watch the live trigger for just the remaining release margin.
+            let age = 1.2 - e.result.remaining
+            if age <= RELEASE_SLOP_SEC && cue.amount <= 0.10 {
+                e.result.code = HEARD_DIM
+            } else if age >= 0.09999 {
+                e.result.code = OPEN_LT
+            }
+        }
+        if e.beats <= 0.0 && !occupied { schedule(mut e) }
+    } else if stick && ((occupied && (near || e.engaged)) || (e.engaged && (hit || strikes != 0u32))) {
+        // A player choosing a face gesture needs the thumb back.
+        e.result = Feedback {}
+        rest = true
+    } else if e.engaged && bar {
+        // A little hysteresis keeps the bar settled around the target.
+        // Only X/Y can finish after RT opens. A overdrive samples the
+        // live trigger at the instant A comes up. Never infer it from history.
+        if e.action == 3u32 {
+            if e.pressure && e.beats + duration <= 1.00001 { e.rt_gap = 0.0 }
+            else { e.rt_gap += dt }
+            e.pressure = cue.amount >= 0.75 || (e.pressure && cue.amount >= 0.70)
+        }
+        if e.action == 5u32 && cue.amount >= 0.60 && e.beats + duration <= (if drop { 2.00001 } else { 1.00001 }) {
+            e.pressure = true
+        }
+        // Use one decision for the indicator and the result. X and Y
+        // can release anywhere along a trigger return, even mid-travel.
+        let trail = e.action == 3u32 && (e.face == BTN_X || e.face == BTN_Y) && e.rt_gap <= RELEASE_SLOP_SEC
+        on_target = e.pressure || trail
+        if !held && (!drop || hit) {
+            let code = if finish > 0.16001 { 0u32 }
+                else if stick && finish < -0.16001 { NEED_CENTER }
+                else if (drop && !charged) || finish < -0.16001 { NEED_HOLD }
+                else if stick { HEARD_CENTER }
+                else if e.action == 3u32 && !on_target { NEED_RT }
+                else if e.action == 3u32 { HEARD_BOOST }
+                else if e.action == 5u32 && !e.pressure { NEED_DIM }
+                else if e.action == 5u32 && cue.amount > 0.10 { OPENING_LT }
+                else if e.action == 5u32 { HEARD_DIM }
+                else { HEARD_RELEASE }
+            e.result = response(code, finish)
+            rest = true
+        } else if !held || (drop && hit) || finish > 0.16001 {
+            e.result = if held && !hit { response(if stick { NEED_CENTER } else { LET_GO }, finish) } else { Feedback {} }
+            rest = true
+        }
+    } else if strike && (!bar || !held) {
+        e.engaged = false
+        if near && !(drop && bar && charged) {
+            let code = if bar { NEED_HOLD } else if drop && charged { NEED_TAP } else { HEARD_TAP }
+            e.result = response(code, start)
+        }
+        rest = near || start > 0.16001
+    } else if stick && held && !near && start < 0.0 {
+        e.stick_busy = true
+    } else if held && bar && near && (if stick { !e.stick_busy && cue.amount >= 0.12 } else { fresh }) {
+        e.engaged = true
+        e.result = response(if stick { HEARD_MOVE } else { HEARD_HOLD }, start)
+    } else if held && !bar && drop && start >= -0.34001 && start <= 0.16001 {
+        e.engaged = true
+    } else if e.engaged || start > 0.16001 {
+        if held && e.engaged && (cue.marks & CHARGE_READY) != 0u32 { e.result = response(NEED_TAP, start) }
+        rest = true
+    }
+    if rest {
+        e.action = 4u32
+        e.beats = 5.0 - e.phase
+        e.engaged = false
+    }
+    if stick && !held { e.stick_busy = false }
+    if e.engaged && on_target { cue.marks |= ON_TARGET }
+    if e.engaged && e.action != 1u32 { cue.marks |= FOLLOW_BAR }
+    if e.result.code != 0u32 && e.result.remaining > 0.0 {
+        cue.confirmed = e.result.code
+        cue.progress = e.result.offset_sec
+        if cue.progress >= -0.16001 && cue.progress < -0.040001 { cue.marks |= CUE_EARLY }
+        if cue.progress <= 0.16001 && cue.progress > 0.040001 { cue.marks |= CUE_LATE }
+    }
+    cue.action = e.action
+    cue.beats = e.beats
+    cue.face = e.face
+    cue.duration = cue_duration(e)
+    if e.action == 3u32 || e.action == 5u32 {
+        cue.trigger = if e.action == 5u32 && e.face == BTN_A { 2.0 } else { 1.0 }
+        cue.aim = if e.action == 5u32 { 0.60 } else { 0.75 }
+    } else if e.action >= 6u32 { cue.aim = 0.12 }
+}

@@ -1,0 +1,109 @@
+namespace bloodrave
+
+// Two critically damped responses share the same target. The first few
+// hundredths of travel settle quickly. Broad sweeps ease in more slowly.
+// Keep the two left axes on one radial curve so a circle stays circular.
+@derive(Copy)
+pub struct StickGlide {
+    pub lead: f32 = 0.0
+    pub fine_lead: f32 = 0.0
+    pub fine: f32 = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fine_share(radius_sq: f32) -> f32 {
+    0.065 / std.f32.sqrt(0.065 * 0.065 + radius_sq)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn steady_glide(value: f32, share: f32) -> StickGlide {
+    let fine = value * share
+    StickGlide { lead: value - fine, fine_lead: fine, fine: fine }
+}
+
+// The exact solution of two cascaded low-pass filters for constant
+// input over dt. Both stages advance from their previous values.
+@budget(max_heap_allocs: 0)
+priv fn glide_axis(mut g: StickGlide, value: f32, target: f32, share: f32,
+                    broad_step: f32, fine_step: f32) -> f32 {
+    let a = target * share
+    let b = target - a
+    let broad = value - g.fine
+    let fast = std.f32.exp(-fine_step)
+    let slow = std.f32.exp(-broad_step)
+    let next = b + ((broad - b) + (g.lead - b) * broad_step) * slow
+    g.fine = a + ((g.fine - a) + (g.fine_lead - a) * fine_step) * fast
+    g.fine_lead = a + (g.fine_lead - a) * fast
+    g.lead = b + (g.lead - b) * slow
+    let out = next + g.fine
+    if target == 0.0 && out > -0.0015 && out < 0.0015
+        && g.lead > -0.001 && g.lead < 0.001 && g.fine_lead > -0.001 && g.fine_lead < 0.001 {
+        g = StickGlide {}
+        return 0.0
+    }
+    clamp_f32(out, -1.0, 1.0)
+}
+
+// A soft angular transition protects a vertical zoom from lateral thumb
+// wander. A horizontal flick or deliberate diagonal keeps its full rate.
+@budget(max_heap_allocs: 0)
+priv fn right_stick(x: f32, y: f32) -> (f32, f32) {
+    let (roll, zoom) = radial_deadzone(x, y, STICK_DEADZONE)
+    let side = if x < 0.0 { -x } else { x }
+    let rise = if y < 0.0 { -y } else { y }
+    if side >= 0.55 * rise || zoom == 0.0 { return (roll, zoom) }
+    let deliberate = smoothstep01((side - 0.24 * rise) / (0.31 * rise))
+
+    // Also keep a vertical zoom at its own depth when the thumb wobbles.
+    // Evaluate the reference on the raw axis, never on a filtered value.
+    // Preserve the original radial response just outside the dead zone.
+    let (_, straight) = radial_deadzone(0.0, y, STICK_DEADZONE)
+    let stable = (1.0 - deliberate) * smoothstep01((rise - STICK_DEADZONE) / 0.20)
+    (roll * deliberate, zoom + (straight - zoom) * stable)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn move_sticks(mut v: PerpetualVj, dt: f32, pointer_alpha: f32) -> f32 {
+    let x = v.pad_lx_target
+    let y = v.pad_ly_target
+    if x != 0.0 || y != 0.0 || v.pad_lx != 0.0 || v.pad_ly != 0.0 {
+        if !v.ptr_suppressed && x == 0.0 && y == 0.0 {
+            // Crossfade any residual steering at the mouse's attack rate.
+            v.pad_lx *= 1.0 - pointer_alpha
+            v.pad_ly *= 1.0 - pointer_alpha
+            if v.pad_lx > -0.00001 && v.pad_lx < 0.00001 { v.pad_lx = 0.0 }
+            if v.pad_ly > -0.00001 && v.pad_ly < 0.00001 { v.pad_ly = 0.0 }
+            let balance = fine_share(v.pad_lx*v.pad_lx + v.pad_ly*v.pad_ly)
+            v.left_x = steady_glide(v.pad_lx, balance)
+            v.left_y = steady_glide(v.pad_ly, balance)
+        } else {
+            if (x != 0.0 || y != 0.0) && (v.steer_x != 0.0 || v.steer_y != 0.0) {
+                // Pick up the pointer's current displacement. The moving
+                // Auto path is added later and never enters these filters.
+                v.pad_lx += 0.75 * v.steer_x
+                v.pad_ly -= 0.55 * v.steer_y
+                v.steer_x = 0.0
+                v.steer_y = 0.0
+                let balance = fine_share(v.pad_lx*v.pad_lx + v.pad_ly*v.pad_ly)
+                v.left_x = steady_glide(v.pad_lx, balance)
+                v.left_y = steady_glide(v.pad_ly, balance)
+            }
+            let share = fine_share(x*x + y*y)
+            v.pad_lx = glide_axis(mut v.left_x, v.pad_lx, x, share, 31.0*dt, 96.0*dt)
+            v.pad_ly = glide_axis(mut v.left_y, v.pad_ly, y, share, 31.0*dt, 96.0*dt)
+        }
+    }
+    let z = v.pad_ry_target
+    if v.pad_ry != 0.0 || z != 0.0 {
+        v.pad_ry = glide_axis(mut v.lens, v.pad_ry, z, fine_share(z*z), 34.0*dt, 84.0*dt)
+    }
+    // Integrate angular velocity over this frame. At 30 Hz the end-of-
+    // frame velocity can differ considerably from the average in a flick.
+    let speed = v.pad_rx_target
+    let before = v.pad_rx
+    if before == speed { return speed }
+    let step = 36.0 * dt
+    let blend = 1.0 - std.f32.exp(-step)
+    v.pad_rx = damp_axis(before, speed, blend)
+    speed + (before - speed) * (blend / step)
+}
