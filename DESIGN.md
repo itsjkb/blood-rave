@@ -128,6 +128,29 @@ Let the edges darken gently as a hold reaches full charge. Keep the bright cente
 
 LT can open a deeper view, RT stretches the streaks, and a deliberate palette change sweeps pigment outward. All three share one attack. Preserve the ordinary groove, strobe preference and final blackout. Compare held, hit and tail intervals separately with [matched inputs](docs/performance-tests.md).
 
+### What moves on A
+
+The two lit folds respond at contact in every world. A tap releases a short stroke. Hold through four beats to increase travel and separate the front of the movement from its tail. Without a reliable pulse the hold takes two seconds. During a world change, both subjects share the same release time. Only their proportions change.
+
+| World | Gather | First movement | Follow-through |
+| --- | --- | --- | --- |
+| Tunnel | Narrow the near ribs around the bore | Open a sightline through successive ribs | The distant collar flexes again |
+| Fractal | Fold the outer facets toward their seam | Hinge them apart to expose smaller copies | The inner facets counter-rotate |
+| Lattice | Pull the swaying joints taut | Buckle the near grid and carry the bend down the rows | The last rows bow back |
+| Vortex | Tighten the winding near the eye | Unwind the innermost ribbon | The outer ridges curl back without rolling the view |
+| Jelly | Cup the bell and gather the tendrils | Propel the widening bell toward the viewer | The tips catch up in a soft whip |
+| Coral | Close the pores low on the reef | Open cavities from the base to the crown | The upper lips stay open a little longer |
+| Nebula | Compress the layers into pleats | Billow the front sheet across the second | The rear fold lifts and drifts down |
+| Mycelia | Bow the branches toward one another | Straighten each fork from the joint out | The free ends flick and relax |
+| Laser | Gather the side banks into bundles | Pivot them apart to open the rear stage | The rear bank makes a shorter sweep |
+| Circuit | Pull traces and rails toward junctions | Flip the contacts in depth and route light around the corners | The return takes the opposite leg |
+| Flux | Flatten the two ribbons | Send opposing crests across each other | A smaller wave returns along the twin |
+| Eclipse | Bring the rear arc into line with the nearer orbit | Tilt the front arcs apart and expose two crescents | The rear arc slips behind the dark core |
+
+Blood supplies charge, direction, pressure and age. The shader computes a leading displacement and a trailing displacement once per ray. The leading part responds immediately and fades by 450 ms. The tail rises from 45 to 265 ms, follows the existing smaller echo and reaches rest by 1.2 s. A new release replaces the old stroke. A beat arriving just after release can merge the echo with the main hit. See the [timing check](bloodrave/native/VALIDATION.md#world-specific-drops).
+
+Keep the bloom and open a sightline through the center spray. In Eclipse, protect the dark core even as the front arcs pass. Check the moving silhouette against the fixed camera and listen for space between hits. Long Lounge trails can linger after the movement ends.
+
 ## Stage and operator panel
 
 - Use the whole drawable, preserving aspect through zoom, screen changes and fullscreen. Keep the center clear of interface graphics. Hide all controls before the first frame. No scores, objectives, meters or recording badges on the stage.

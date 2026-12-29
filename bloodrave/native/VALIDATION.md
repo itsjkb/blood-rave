@@ -4,6 +4,95 @@
 
 ---
 
+## World-specific drops
+
+The v2.4.0 build matches the audited candidate `6ff98278` byte for byte. It retains the v2.3.0 control logic and 416-byte stage frame. Run `./bloodrave/bloodrave` from the repository root. The [motion guide](../../DESIGN.md#what-moves-on-a) describes what moves first and what follows.
+
+The local evidence directory is `bloodrave/.blood/previews/twelve-drops/`. Its README includes the time guide for `full.mp4` and `comparison.mp4`. In the comparison the tag is on the left and the candidate on the right. Inputs, camera, palette, mood and particle seeds match. Each world runs for eight seconds, first at 0.40× and again at 2.20×, with a quiet tap, four-beat snare build, full release and an off-center half charge released on the offbeat. These are silent 60 fps recording-shader renders with no interface. The original executable `adffb4f0` and both three-world packages are preserved.
+
+### Motion and input evidence
+
+- **Rebuild.** Blood check and both uncached test runs passed, 119/119 each on the default engine and with `--engine native`. Lint returned the existing large-copy advice for VjInput. A clean package copy rebuilt the playable byte for byte. The signature passed `codesign --verify --strict`. The 112,744-byte Metal source has SHA-256 prefix `30c4369a`. The generated header matched `xxd -i` and the executable contained one exact source copy. Native syntax, controller and private-preference AppKit probes passed. Controller coverage included a 14-button snapshot and 16 simulated buttons. AppKit exercised keyboard routing, practice, panels, cancellation and 1080p/4K bounds.
+- **Controls.** A compiled Blood driver replayed 17 input sequences at 30, 60 and 120 Hz with synthetic features. It checked Space, mouse, panel, Guide, A, automatic hits, no clock, rapid taps, cancellation, disconnect, both trigger release orders and stacked controls. Rested tap, half and full strength were 1.00, 1.33 and 1.60 rounded. The rapid fixture reached 0.632. Ordinary on-beat releases had one smaller echo after 15, 30 or 60 frames respectively at 120 BPM. Controls and recording still use the same Blood input and cue paths.
+- **Early echo limitation.** At 120 BPM, releasing about 17–50 ms before the beat can merge the echo into the initial stroke. Blood consumes the beat immediately while the primary is still strong. At 60 Hz, releases one or two frames early had no second increase in the envelope. Three frames early produced a small rise at +50 ms, before the main movement had peaked. This carried over from v2.3.0. No delayed input, extra cue or replacement echo was added.
+- **Retained history.** The Metal probe exercised 10,368 music frames and 10,368 pressure frames across 12 worlds × 4 moods × 9 stops at 192×108. It checked quiet recovery, silence, active controls, finite HDR history, display headroom 3 and exact black in scene, display and capture. The sustained X test finished at 1.03–1.07× the early HDR mean across the three sample rates. The probe also passed 800 moving frames, 3,072 drop frames and 4,320 matched face-button frames.
+- **Local motion.** With particles off, RT held, 0.40× energy and identical camera, light and impact fields, the probe compared the active scene pipeline against the common one. Across all worlds, minimum mean block differences out of 255 were 1.479 on hold, 0.157 at tap onset, 9.806 at full peak and 2.057 on the echo. This isolates the extra scene treatment. All 144 incoming endpoint comparisons stayed within 0.0006 mean RGB units of the corresponding solo pose.
+- **Matches.** All 2,880 approved Tunnel, Jelly and Laser frames matched the frozen checkpoint byte for byte at 192×108. A further 1,152 idle, isolated B/X/Y, trigger, stick and snare-build frames matched v2.3.0. In a separate fixed-camera replay, 72 cases covered every world at both energy extremes with tap, half and full releases. We inspected the first eight frames, echo and recovery. On the release frame at least 2.08% of sampled pixels changed local normalized contrast against the tag. The worst mean RGB difference at +72 frames was 0.668/255, falling to 0.049 by +95. Feedback can retain light after movement ends.
+- **Transitions.** Twenty pairs in both directions at three release positions yielded 120 transitions. The releases occurred at blend weights 0.105, 0.388 and 0.885. The middle group crossed halfway before the echo. Forcing all impact fields to their resting values from +72 frames produced byte-identical output over the 15,840-frame replay. No new release fired during the crossing.
+- **Assist, combinations and blackout.** All four Assist settings supplied identical 416-byte stage payloads over 200 frames in each of 12 stacked morphs. The recording shader was evaluated directly. A further 11,232 rendered frames covered full LT, manual dimming, overlapping inputs, both trigger release orders, no clock, rapid taps, cancellation, disconnect and automatic hits. Strobe remained off. The 1,572 frames at or above the 0.999 blackout threshold had zero RGB in retained history, display and recording shader.
+- **Video verification.** Both H.264 files decoded without errors. Each contains 11,520 frames over 192 seconds and no audio track. The full view is 1280×720, the comparison 2560×720. At each of the 72 releases, normalized local contrast changed against the tag in at least 0.75% of sampled pixels. The measure counts samples where the sum of absolute horizontal and vertical contrast differences exceeds 0.12. This checks for changes in image structure. Legibility and perceived impact still require a couch test.
+
+### GPU timing on the M4
+
+Each cell gives **median milliseconds / p95 milliseconds / frames over 16.67 ms**. The arrow compares tagged v2.3.0 with the candidate. The offscreen harness alternates which build renders first on every frame and maintains separate histories. Per case it feeds both arms 16 warmup and 80 measured frames from the same compiled Blood stream, at 1280×720 internal and output resolution, 2.20× energy and 120 BPM. Metal command-buffer times include particle update, scene, particles and the floating-point display composite. They exclude the encoder, recording composite, UI, display and input latency. Release and morph samples start at the hit and include its echo and recovery. The stack combines a palette change, B/X/Y, both sticks, LT opening and RT held through release.
+
+The two resting pipelines remain available. A moving subject selects one of four groups by world ID modulo four. A transition selects the unordered pair of groups, then restores the original world order before blending. Each endpoint has three possible distance fields in the active march. The same 48-step limit, textures, particle counts, resolution and render passes remain. This trades initialization time for less GPU work during play.
+
+| World | Idle | Charging | Release | Stacked |
+| --- | --- | --- | --- | --- |
+| Tunnel | 4.27 / 4.444 / 0 → 4.29 / 4.397 / 0 | 4.339 / 5.317 / 0 → 3.836 / 4.609 / 0 | 4.337 / 4.586 / 0 → 3.711 / 4.368 / 0 | 6.539 / 7.527 / 0 → 4.29 / 4.63 / 0 |
+| Fractal | 5.262 / 5.458 / 0 → 5.272 / 5.643 / 0 | 4.92 / 5.628 / 0 → 4.271 / 4.559 / 0 | 5.188 / 5.636 / 0 → 4.575 / 5.343 / 0 | 7.395 / 8.446 / 0 → 5.181 / 5.925 / 0 |
+| Lattice | 3.095 / 3.213 / 0 → 3.098 / 3.223 / 0 | 3.151 / 3.222 / 0 → 2.687 / 2.817 / 0 | 3.075 / 3.207 / 0 → 2.657 / 3.125 / 0 | 4.779 / 5.43 / 0 → 2.98 / 3.276 / 0 |
+| Vortex | 4.235 / 4.443 / 0 → 4.237 / 5.197 / 0 | 4.113 / 4.401 / 0 → 3.625 / 3.993 / 0 | 4.232 / 4.449 / 0 → 3.704 / 4.226 / 0 | 6.415 / 7.211 / 0 → 4.216 / 4.768 / 0 |
+| Jelly | 6.854 / 6.966 / 0 → 6.866 / 7.939 / 0 | 7.363 / 8.369 / 0 → 6.854 / 7.119 / 0 | 6.724 / 7.285 / 0 → 6.258 / 7.108 / 0 | 8.609 / 9.37 / 0 → 6.544 / 7.572 / 0 |
+| Coral | 5.096 / 5.735 / 0 → 5.171 / 5.759 / 0 | 4.17 / 4.862 / 0 → 3.716 / 4.459 / 0 | 5.079 / 5.762 / 0 → 4.902 / 5.781 / 0 | 7.462 / 8.746 / 0 → 5.788 / 6.465 / 0 |
+| Nebula | 3.472 / 3.898 / 0 → 3.512 / 3.983 / 0 | 3.143 / 3.632 / 0 → 2.954 / 3.367 / 0 | 3.297 / 3.763 / 0 → 2.983 / 3.441 / 0 | 4.803 / 5.636 / 0 → 3.214 / 3.885 / 0 |
+| Mycelia | 5.859 / 6.42 / 0 → 5.809 / 6.846 / 0 | 5.731 / 6.69 / 0 → 5.728 / 6.497 / 0 | 5.669 / 6.476 / 0 → 5.558 / 6.266 / 0 | 8.12 / 8.994 / 0 → 5.785 / 6.397 / 0 |
+| Laser | 4.213 / 4.846 / 0 → 4.145 / 4.616 / 0 | 4.402 / 4.962 / 0 → 4.143 / 4.564 / 0 | 4.216 / 4.539 / 0 → 3.998 / 4.604 / 0 | 6.438 / 7.325 / 0 → 4.404 / 5.13 / 0 |
+| Circuit | 3.879 / 4.096 / 0 → 3.884 / 4.47 / 0 | 3.758 / 3.842 / 0 → 3.407 / 3.471 / 0 | 3.896 / 4.371 / 0 → 3.589 / 4.216 / 0 | 6.251 / 7.049 / 0 → 4.054 / 4.58 / 0 |
+| Flux | 4.7 / 5.185 / 0 → 4.716 / 5.185 / 0 | 4.048 / 4.55 / 0 → 3.731 / 4.265 / 0 | 4.64 / 5.751 / 0 → 4.465 / 5.607 / 0 | 6.825 / 8.994 / 0 → 5.084 / 6.584 / 0 |
+| Eclipse | 3.982 / 4.59 / 0 → 3.989 / 4.536 / 0 | 4.236 / 4.831 / 0 → 3.978 / 4.485 / 0 | 3.923 / 4.259 / 0 → 3.644 / 4.06 / 0 | 5.353 / 6.482 / 0 → 3.788 / 4.414 / 0 |
+
+| Additional case | v2.3.0 | Candidate |
+| --- | --- | --- |
+| Jelly with RT held | 8.392 / 9.409 / 0 | 8.077 / 9.012 / 0 |
+| Jelly releasing A with RT held | 8.984 / 10.369 / 0 | 6.379 / 7.881 / 0 |
+| Tunnel → Fractal | 9.807 / 11.452 / 0 | 9.201 / 10.612 / 0 |
+| Fractal → Lattice | 7.772 / 8.602 / 0 | 7.286 / 8.245 / 0 |
+| Lattice → Vortex | 6.562 / 7.48 / 0 | 6.435 / 7.191 / 0 |
+| Vortex → Jelly | 10.01 / 11.686 / 0 | 9.943 / 11.597 / 0 |
+| Jelly → Coral | 15.041 / 17.154 / 7 | 15.061 / 17.054 / 11 |
+| Coral → Nebula | 9.446 / 10.58 / 0 | 9.129 / 11.041 / 0 |
+| Nebula → Mycelia | 9.391 / 10.289 / 0 | 9.638 / 10.409 / 0 |
+| Mycelia → Laser | 9.214 / 10.274 / 0 | 9.401 / 10.403 / 0 |
+| Laser → Circuit | 6.9 / 7.725 / 0 | 6.856 / 7.68 / 0 |
+| Circuit → Flux | 9.27 / 10.25 / 0 | 9.625 / 10.905 / 0 |
+| Flux → Eclipse | 9.504 / 10.546 / 0 | 9.699 / 10.976 / 0 |
+| Eclipse → Tunnel | 7.525 / 8.339 / 0 | 7.184 / 7.918 / 0 |
+| Fractal → Tunnel | 10.067 / 11.395 / 0 | 9.376 / 10.646 / 0 |
+| Circuit → Laser | 6.95 / 7.831 / 0 | 7.062 / 8.076 / 0 |
+| Jelly → Coral with RT | 18.235 / 20.424 / 60 | 15.428 / 17.122 / 10 |
+| Coral → Jelly with RT | 18.199 / 21.327 / 77 | 15.814 / 18.561 / 27 |
+
+Across the twelve worlds, median changes in per-world median time were +0.2% idle, −8.6% during charge, −7.5% during release and −30.8% stacked. All solo cases stayed under 16.67 ms on both arms of this sweep. An early Flux experiment added a positive bias to its distance field, removing some surface intersections and extending the march. Charging then took 6.548 ms versus 3.980 ms on the tag. Compressing the coordinates instead preserved the surfaces and brought the measured pair to 3.731 ms versus 4.048 ms on the tag.
+
+### Repeat checks
+
+Two more passes repeated ten selected cases in different orders, with the video encoder and decoder closed. The following table pools **240 measured frames per arm** including the initial 80. Each timing cell is median / p95 in ms / frames over 16.67 ms.
+
+| Case | v2.3.0 | Candidate | Median change |
+| --- | --- | --- | --- |
+| Flux charge | 4.504 / 5.519 / 0 | 4.137 / 4.921 / 0 | -8.15% |
+| Jelly release with RT | 9.591 / 10.923 / 0 | 7.122 / 8.74 / 0 | -25.74% |
+| Tunnel → Fractal | 10.55 / 11.752 / 0 | 9.976 / 11.236 / 0 | -5.44% |
+| Jelly → Coral | 15.976 / 18.738 / 90 | 16.021 / 18.79 / 94 | 0.28% |
+| Nebula → Mycelia | 10.406 / 12.63 / 0 | 10.506 / 12.873 / 0 | 0.97% |
+| Mycelia → Laser | 10.036 / 12.051 / 0 | 10.339 / 12.261 / 0 | 3.02% |
+| Circuit → Flux | 9.833 / 11.776 / 0 | 10.124 / 12.479 / 0 | 2.96% |
+| Flux → Eclipse | 9.881 / 11.976 / 0 | 10.177 / 12.647 / 0 | 2.99% |
+| Jelly → Coral with RT | 19.218 / 22.309 / 204 | 16.19 / 18.724 / 84 | -15.76% |
+| Coral → Jelly with RT | 19.251 / 23.039 / 237 | 16.806 / 19.732 / 129 | -12.7% |
+
+The main remaining cost is marching Jelly and Coral together. Trigger overlap benefits from the smaller set of fields, but neither version reliably fits one frame during this transition. The smaller increases on some other morphs occur while both endpoints evaluate their new shape changes. In Circuit and Flux, the moving contact and twin crests are evaluated inside each sample. The repeated Circuit → Flux, Flux → Eclipse, Nebula → Mycelia and Mycelia → Laser rows all stayed below 16.67 ms. No sampling or quality settings were reduced.
+
+An additional pair of passes overlapped CPU video decoding at the start. The separate mixed-load results in `results/mixed-combined.csv` include those repeats and the initial 80 samples. With RT held through Jelly → Coral, 196 of 240 tag frames and 129 candidate frames exceeded budget in that set. In the reverse direction the counts were 233 and 146.
+
+**Pipeline setup only.** In disposable app builds with fresh shader entry names, timing from device creation through all pipeline setup rose from 0.842 to 3.620 seconds. The candidate prepares 20 scene variants up front. Cached repeats took 8.6–8.8 ms on the tag and 10.3–10.5 ms on the candidate. The timing run disabled audio startup and exited before showing a window. It did not clear system caches.
+
+**Remaining checks.** Judge how the center spray and the Eclipse shadow read from the couch. Peak attenuation for the nine new center sprays can reach 92% before the additional mask on Eclipse. The bloom path is unchanged. Physical Xbox response, real music, live capture playback and sync, a user-visible cold launch, and five-minute M5/TCL 4K60 HDR pacing remain unverified for this candidate.
+
+---
+
 ## v2.3.0 release
 
 The release executable matched the final Assist playtest byte for byte (`adffb4f01d22e4c4ecbc42ccda6d2b7a614ea463f980a127c62859e846bf7f8c`). The guide stayed separate from stage output in 77,760 simulated frames against the joystick build. At 30, 60 and 120 Hz, the independent replay retained 3,220 cues during unrelated taps and accepted gradual X/Y + RT releases within 100 ms of target pressure.

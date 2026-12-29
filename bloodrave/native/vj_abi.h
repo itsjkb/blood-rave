@@ -186,10 +186,33 @@ typedef struct VjFrame {
     float gravity, rebound, pump, clock_sec;
 } VjFrame;
 
-// Both scene variants share resources and uniforms. Include the release
+// All scene variants share resources and uniforms. Include the release
 // tails so returning the triggers to rest cannot cut a strike short.
 static inline int vj_pressure_active(const VjFrame *frame) {
     return frame->gravity > 0.f || frame->bloom_gain > 1.f || frame->pump > 0.f || frame->rebound != 0.f;
+}
+
+// The frame layout stays fixed. Select one scene pipeline per frame.
+// Four groups of three worlds, by id % 4. Each solo group gets plain
+// and pressure variants. A morph uses one of ten unordered group pairs
+// (including equal groups), retaining the original endpoints in Metal.
+static const char *const vj_scene_names[] = {
+    "raymarch_fs", "pressure_fs",
+    "solo0_fs", "solo0_pressure_fs", "solo1_fs", "solo1_pressure_fs",
+    "solo2_fs", "solo2_pressure_fs", "solo3_fs", "solo3_pressure_fs",
+    "pair00_fs", "pair01_fs", "pair11_fs", "pair02_fs", "pair12_fs",
+    "pair22_fs", "pair03_fs", "pair13_fs", "pair23_fs", "pair33_fs"
+};
+enum { VJ_SCENE_PIPELINES = sizeof vj_scene_names / sizeof *vj_scene_names };
+
+static inline unsigned vj_scene_index(const VjFrame *u) {
+    unsigned pressure = vj_pressure_active(u);
+    if ((u->fx_flags >> 24) == 0 && u->drop_flash <= 0.f) return pressure;
+    unsigned a = u->scene_a & 3u, b = u->scene_b & 3u;
+    if (u->scene_a == u->scene_b || u->scene_morph <= 0.f)
+        return 2 + 2*a + pressure;
+    unsigned lo = a < b ? a : b, hi = a < b ? b : a;
+    return 10 + hi*(hi+1)/2 + lo;
 }
 
 // CPU-only. Never bound to a Metal encoder or passed to the recorder.

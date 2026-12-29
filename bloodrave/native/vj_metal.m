@@ -379,7 +379,7 @@ static struct {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
     id<MTLComputePipelineState> particleCompute;
-    id<MTLRenderPipelineState> raymarchPipe, pressurePipe;
+    id<MTLRenderPipelineState> scenePipes[VJ_SCENE_PIPELINES];
     id<MTLRenderPipelineState> particlePipe;
     id<MTLRenderPipelineState> wakePipe;
     id<MTLRenderPipelineState> compositePipe;
@@ -1360,13 +1360,13 @@ int32_t vj_open_window(uint32_t w, uint32_t h, uint32_t fullscreen) {
 
         MTLRenderPipelineDescriptor *rmDesc = [[MTLRenderPipelineDescriptor alloc] init];
         rmDesc.vertexFunction = [lib newFunctionWithName:@"fullscreen_vs"];
-        rmDesc.fragmentFunction = [lib newFunctionWithName:@"raymarch_fs"];
         rmDesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
-        g_vj.raymarchPipe = [g_vj.device newRenderPipelineStateWithDescriptor:rmDesc error:&err];
-        if (!g_vj.raymarchPipe) return -4;
-        rmDesc.fragmentFunction = [lib newFunctionWithName:@"pressure_fs"];
-        g_vj.pressurePipe = [g_vj.device newRenderPipelineStateWithDescriptor:rmDesc error:&err];
-        if (!g_vj.pressurePipe) return -4;
+        for (int i = 0; i < VJ_SCENE_PIPELINES; ++i) {
+            rmDesc.fragmentFunction = [lib newFunctionWithName:@(vj_scene_names[i])];
+            if (!rmDesc.fragmentFunction) return -4;
+            g_vj.scenePipes[i] = [g_vj.device newRenderPipelineStateWithDescriptor:rmDesc error:&err];
+            if (!g_vj.scenePipes[i]) return -4;
+        }
 
         MTLRenderPipelineDescriptor *ptDesc = [[MTLRenderPipelineDescriptor alloc] init];
         ptDesc.vertexFunction = [lib newFunctionWithName:@"particle_vs"];
@@ -1731,7 +1731,7 @@ int32_t vj_render_frame(const VjFrame *frame) {
             rp.colorAttachments[0].storeAction = MTLStoreActionStore;
 
             id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-            [enc setRenderPipelineState:vj_pressure_active(&uHdr) ? g_vj.pressurePipe : g_vj.raymarchPipe];
+            [enc setRenderPipelineState:g_vj.scenePipes[vj_scene_index(&uHdr)]];
             [enc setFragmentBytes:&uHdr length:sizeof(VjFrame) atIndex:0];
             [enc setFragmentTexture:g_vj.hdrTex[prevIdx] atIndex:0];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
@@ -1878,8 +1878,7 @@ void vj_close_window(void) {
         g_vj.compositePipe = nil;
         g_vj.wakePipe = nil;
         g_vj.particlePipe = nil;
-        g_vj.raymarchPipe = nil;
-        g_vj.pressurePipe = nil;
+        for (int i = 0; i < VJ_SCENE_PIPELINES; ++i) g_vj.scenePipes[i] = nil;
         g_vj.particleCompute = nil;
         g_vj.queue = nil;
         g_vj.device = nil;
