@@ -1,0 +1,329 @@
+namespace bloodrave
+
+priv const MUSIC_DT: f32 = 1.0 / 60.0
+
+// The first onset has an arbitrary offset from the synth clock. Integer
+// arithmetic keeps the ideal timestamp independent of the analyzer's phase.
+priv fn music_pulse(n: u64, bpm: u64) -> VjAudioFrame {
+    let level: f32 = if (n * bpm) % 3600u64 < 2u64 * bpm { 0.90 } else { 0.0 }
+    VjAudioFrame {
+        bands: [level, level * 0.82, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        rms: level * 0.12, peak: level, live_active: 1u32, backend_kind: 1u32
+    }
+}
+
+priv fn check_live_clock(bpm: u64) {
+    let a = AudioAnalyzer { mode: .LiveOnly }
+    for _i in 0..37u64 { let _ = a.step(VjAudioFrame {}, MUSIC_DT) }
+    let samples = 0u64
+    let late = 0u64
+    let end = (48u64 * 3600u64 + bpm - 1u64) / bpm
+    for n in 0..end {
+        let m = a.step(music_pulse(n, bpm), MUSIC_DT)
+        assert m.beat_phase >= 0.0 && m.beat_phase < 1.0
+        if n * bpm >= 16u64 * 3600u64 {
+            let reported = m.bpm_x10.to_f32() * 0.1
+            assert reported >= bpm.to_f32() - 2.0 && reported <= bpm.to_f32() + 2.0
+            let ideal = ((n * bpm) % 3600u64).to_f32() / 3600.0
+            let diff = m.beat_phase - ideal
+            let error_ms = (diff - std.f32.floor(diff + 0.5)) * (60000.0 / bpm.to_f32())
+            if error_ms < -50.0 || error_ms > 50.0 { late += 1u64 }
+            samples += 1u64
+        }
+    }
+    assert samples > 800u64 && 20u64 * late <= samples
+}
+
+test "music live beat clock at 100, 120, 128 and 140 BPM" {
+    check_live_clock(100u64)
+    check_live_clock(120u64)
+    check_live_clock(128u64)
+    check_live_clock(140u64)
+}
+
+test "music isolated bands settle, sustained tones do not retrigger and silence clears" {
+    for band in 0..8u64 {
+        let a = AudioAnalyzer { mode: .LiveOnly }
+        for _i in 0..120u64 { let _ = a.step(VjAudioFrame {}, MUSIC_DT) }
+        let tone = VjAudioFrame { live_active: 1u32, rms: 0.08 }
+        tone.bands[band] = 0.76
+        let hits = 0u32
+        for n in 0..120u64 {
+            let m = a.step(tone, MUSIC_DT)
+            if m.beat_trigger { hits += 1u32 }
+            if n >= 60u64 { assert m.kick < 0.001 && m.snare < 0.001 && m.high < 0.001 }
+        }
+        assert hits <= 1u32
+        for i in 0..8u64 {
+            if i == band { assert a.bands[i] > 0.74 } else { assert a.bands[i] < 0.001 }
+        }
+        for _i in 0..180u64 {
+            let m = a.step(VjAudioFrame {}, MUSIC_DT)
+            assert !m.beat_trigger && !m.drop_trigger
+        }
+        for i in 0..8u64 { assert a.bands[i] < 0.001 }
+    }
+}
+
+test "music layered breakdown preserves midrange and high ticks without phantom kicks" {
+    let a = AudioAnalyzer { mode: .LiveOnly }
+    let returns = 0u32
+    for n in 0..900u64 {
+        let v = music_pulse(n, 120u64)
+        if n >= 360u64 && n < 720u64 {
+            v.bands[0] = 0.0
+            v.bands[1] = 0.0
+        }
+        v.bands[2] = 0.40 + 0.28 * std.f32.sin(n.to_f32() * 0.075)
+        v.bands[3] = 0.31
+        v.bands[7] = if n % 15u64 == 7u64 { 0.78 } else { 0.02 }
+        let m = a.step(v, MUSIC_DT)
+        if n >= 430u64 && n < 720u64 {
+            assert m.bass < 0.001 && m.mid > 0.1
+            assert !m.beat_trigger && !m.drop_trigger
+            if n % 15u64 == 7u64 { assert a.bands[7] > 0.2 && m.high > 0.3 }
+            if n > 570u64 { assert m.bpm_x10 == 0u32 && m.prediction < 0.01 }
+        }
+        if n >= 720u64 && m.beat_trigger { returns += 1u32 }
+        if n == 899u64 { assert m.bpm_x10 == 1200u32 && m.prediction > 0.8 }
+    }
+    assert returns == 6u32
+}
+
+test "music missing beats and quieter offbeats leave the clock stable before a tempo change" {
+    let a = AudioAnalyzer { mode: .LiveOnly }
+    let last: f32 = 0.0
+    let lost = false
+    for n in 0..1440u64 {
+        let v = music_pulse(n, 120u64)
+        if n >= 360u64 && n < 390u64 { v = VjAudioFrame {} }
+        if n >= 450u64 && n < 720u64 && n % 30u64 == 15u64 { v.bands[1] = 0.38 }
+        if n >= 720u64 { v = music_pulse(n - 720u64, 140u64) }
+        let m = a.step(v, MUSIC_DT)
+        let progress = m.beat_phase - last
+        let wrapped = if progress < 0.0 { 1.0 + progress } else { progress }
+        assert wrapped > 0.0 && wrapped < 0.08
+        last = m.beat_phase
+        if n >= 360u64 && n < 390u64 { assert !m.beat_trigger && !m.drop_trigger }
+        if n >= 300u64 && n < 720u64 { assert m.bpm_x10 == 1200u32 }
+        if n >= 720u64 && m.bpm_x10 == 0u32 { lost = true }
+        if n >= 1140u64 {
+            assert m.bpm_x10 >= 1380u32 && m.bpm_x10 <= 1420u32
+            assert m.prediction > 0.90
+        }
+    }
+    assert lost
+    for n in 0..420u64 {
+        let m = a.step(VjAudioFrame {}, MUSIC_DT)
+        assert !m.beat_trigger && !m.drop_trigger
+        if n >= 240u64 { assert m.bpm_x10 == 0u32 && m.prediction < 0.001 }
+    }
+}
+
+test "music synth stays at 128 after live input and the charge latches its press tempo" {
+    let a = AudioAnalyzer { mode: .LiveOnly }
+    let vj = PerpetualVj.new()
+    for n in 0..360u64 { let _ = a.step(music_pulse(n, 100u64), MUSIC_DT) }
+    let locked = a.step(music_pulse(360u64, 100u64), MUSIC_DT)
+    assert locked.bpm_x10 == 1000u32
+    vj.apply_input(VjInput { flags: (1u32 << DROP_DOWN_SHIFT) | (1u32 << DROP_HELD_SHIFT) }, mut a)
+    for n in 0..144u64 {
+        let m = if n < 6u64 { locked } else { AudioMetrics { bpm_x10: 0u32 } }
+        let f = vj.step(m, a.bands, MUSIC_DT, 192u32, 108u32, 60.0)
+        if n == 119u64 { assert (f.fx_flags >> 24u32) < 255u32 }
+        if n == 143u64 { assert (f.fx_flags >> 24u32) == 255u32 }
+    }
+    vj.apply_input(VjInput { flags: 1u32 << DROP_UP_SHIFT }, mut a)
+    let impact = vj.step(locked, a.bands, MUSIC_DT, 192u32, 108u32, 60.0)
+    assert impact.drop_flash > 1.59
+    a.mode = .ClubSynth
+    for n in 0..1800u64 {
+        let m = a.step(VjAudioFrame {}, MUSIC_DT)
+        if n >= 60u64 {
+            assert m.audio_source == 2u32 && m.bpm_x10 == 1280u32
+            let ideal = (((n + 362u64) * 128u64) % 3600u64).to_f32() / 3600.0
+            let d = m.beat_phase - ideal
+            let error = d - std.f32.floor(d + 0.5)
+            assert error > -0.003 && error < 0.003
+        }
+    }
+}
+
+// 120 BPM at 60 Hz. Integer subdivision leaves alternating 3- and 4-frame
+// gaps at 32nd notes, inside the 110 ms snare accent cooldown.
+priv fn snare_fixture(n: u64, subdivision: u64, level: f32) -> VjAudioFrame {
+    // A short broad noise tail remains in the FFT window after the hit.
+    let phase = (n * subdivision) % 30u64
+    let s = if phase < subdivision { level } else if phase < subdivision * 2u64 { 0.5 * level } else { 0.0 }
+    VjAudioFrame {
+        bands: [0.0, 0.0, 0.10 + s, 0.12 + s, 0.15 + s, 0.42 * s, 0.56 * s, 0.70 * s]
+        live_active: 1u32, rms: 0.065
+    }
+}
+
+test "music snare roll tightens on eighths, sixteenths and thirty-seconds then resolves without a drop" {
+    let a = AudioAnalyzer { mode: .LiveOnly }
+    let previous: f32 = 0.0
+    let divisions: [u64; 3] = [2u64, 4u64, 8u64]
+    for stage in 0..3u64 {
+        let hits = 0u64
+        let total: f32 = 0.0
+        for n in 0..120u64 {
+            let m = a.step(snare_fixture(n, divisions[stage], 0.45), MUSIC_DT)
+            assert !m.drop_trigger && !m.beat_trigger && m.buildup >= 0.0 && m.buildup <= 1.0
+            if n >= 60u64 {
+                if m.roll_hit > 0.0 { hits += 1u64 }
+                total += m.buildup
+            }
+        }
+        assert hits == 2u64 * divisions[stage]
+        assert total / 60.0 > previous + 0.15
+        previous = total / 60.0
+    }
+    assert previous > 0.85
+    for n in 0..60u64 {
+        let m = a.step(VjAudioFrame {}, MUSIC_DT)
+        assert !m.drop_trigger && !m.beat_trigger && m.roll_hit == 0.0
+        if n == 59u64 { assert m.buildup < 0.02 }
+    }
+    let kick = a.step(music_pulse(0u64, 120u64), MUSIC_DT)
+    assert kick.beat_trigger && kick.kick > 0.8 && !kick.drop_trigger
+}
+
+test "music snare density ignores steady backbeats, rapid hats and held mids and tracks roll strength" {
+    let a = AudioAnalyzer { mode: .LiveOnly }
+    for n in 0..480u64 {
+        let v = snare_fixture(n, 2u64, if n % 60u64 == 0u64 { 0.62 } else { 0.0 })
+        let hat: f32 = if (n * 8u64) % 30u64 < 8u64 { 0.85 } else { 0.0 }
+        v.bands[5] += hat
+        v.bands[6] = hat
+        v.bands[7] = hat
+        let m = a.step(v, MUSIC_DT)
+        assert m.roll_hit == 0.0 && m.buildup == 0.0 && !m.drop_trigger
+    }
+    let weak: f32 = 0.0
+    for n in 0..240u64 {
+        let level: f32 = if n < 120u64 { 0.085 } else { 0.42 }
+        let m = a.step(snare_fixture(n, 4u64, level), MUSIC_DT)
+        if n == 119u64 { weak = m.buildup }
+        if n == 239u64 { assert weak > 0.12 && m.buildup > weak * 1.5 }
+    }
+}
+
+test "music chord attacks with hats, arpeggios and a wobbling mid tone do not trigger a roll" {
+    for pattern in 0..3u64 {
+        let a = AudioAnalyzer { mode: .LiveOnly }
+        for n in 0..480u64 {
+            let t = n.to_f32() * MUSIC_DT
+            let pulse = if pattern == 0u64 { 2u64 } else { 4u64 }
+            let age = ((n * pulse) % 30u64).to_f32() / pulse.to_f32()
+            let note = std.f32.exp(-0.24 * age)
+            let hat = std.f32.exp(-0.85 * age)
+            let v = music_pulse(n, 120u64)
+            if pattern == 2u64 {
+                let tone = 0.18 + 0.17 * std.f32.sin(27.018 * t)
+                v.bands[3] = tone
+                v.bands[4] = 0.46 * tone
+            } else {
+                v.bands[2] = if pattern == 0u64 { 0.23 * note } else { 0.001 }
+                v.bands[3] = 0.24 * note
+                v.bands[4] = 0.16 * note
+                v.bands[5] = 0.067 * note
+                v.bands[6] = 0.018 * hat
+                v.bands[7] = 0.17 * hat
+            }
+            let m = a.step(v, MUSIC_DT)
+            assert m.roll_hit == 0.0 && m.buildup == 0.0
+        }
+    }
+}
+
+test "music live snare rolls survive every world morph and preserve manual controls" {
+    let a = AudioAnalyzer { mode: .LiveOnly }
+    for n in 0..120u64 { let _ = a.step(snare_fixture(n, 8u64, 0.40), MUSIC_DT) }
+    let m = a.step(snare_fixture(120u64, 8u64, 0.40), MUSIC_DT)
+    for world in 0..12u64 {
+        let v = PerpetualVj.new()
+        v.scene_a = world.to_u32()
+        v.scene_b = v.scene_a
+        v.fx_strobe = 1u32
+        v.apply_input(VjInput { flags: (1u32 << DROP_DOWN_SHIFT) | (1u32 << DROP_HELD_SHIFT) }, mut a)
+        let f = v.step(m, a.bands, MUSIC_DT, 320u32, 180u32, 60.0)
+        assert f.buildup == m.buildup && f.buildup > 0.85
+        assert f.drop_flash == 0.0 && f.intensity == 1.0 && f.bloom_gain == 1.0
+        assert f.fx_flags >> 24u32 > 0u32 && ((f.fx_flags >> 22u32) & 3u32) == 1u32
+        v.scene_b = ((world + 1u64) % 12u64).to_u32()
+        v.scene_morph = 0.5
+        let blend = v.step(m, a.bands, MUSIC_DT, 320u32, 180u32, 60.0)
+        assert blend.scene_morph > 0.0 && blend.scene_morph < 1.0
+        assert blend.buildup == f.buildup && blend.drop_flash == 0.0
+    }
+}
+
+test "music claps without a low drum body build at quarter level and release into a pause" {
+    let a = AudioAnalyzer { mode: .LiveOnly }
+    let divisions: [u64; 3] = [2u64, 4u64, 8u64]
+    let previous: f32 = 0.0
+    for stage in 0..3u64 {
+        let total: f32 = 0.0
+        for n in 0..120u64 {
+            let phase = (n * divisions[stage]) % 30u64
+            let s = 0.25 * std.f32.exp(-0.70 * phase.to_f32() / divisions[stage].to_f32())
+            let v = VjAudioFrame {
+                live_active: 1u32, rms: 0.11 * s
+                bands: [0.0, 0.0, 0.0, 0.08 * s, 0.18 * s, 0.24 * s, 0.16 * s, 0.09 * s]
+            }
+            let m = a.step(v, MUSIC_DT)
+            assert !m.drop_trigger && !m.beat_trigger
+            if n >= 60u64 { total += m.buildup }
+        }
+        assert total / 60.0 > previous + 0.05
+        previous = total / 60.0
+    }
+    for n in 0..120u64 {
+        let m = a.step(VjAudioFrame {}, MUSIC_DT)
+        assert !m.drop_trigger && !m.beat_trigger
+        if n >= 30u64 { assert m.buildup < 0.10 }
+    }
+}
+
+test "steady clap sixteenths hold for eight bars then clear over quiet live input" {
+    let a = AudioAnalyzer { mode: .LiveOnly }
+    let early: f32 = 0.0
+    let last: f32 = 0.0
+    // 128 BPM at 60 Hz is 225 frames per two bars.
+    for n in 0..900u64 {
+        let phase = ((n * 32u64) % 225u64).to_f32() / 225.0
+        let s = 0.40 * std.f32.exp(-4.5 * phase)
+        let f = VjAudioFrame {
+            live_active: 1u32, rms: 0.012 + 0.11 * s
+            bands: [0.0, 0.0, 0.0, 0.08 * s, 0.18 * s, 0.24 * s, 0.16 * s, 0.09 * s]
+        }
+        let m = a.step(f, MUSIC_DT)
+        if n >= 60u64 && n < 120u64 { early += m.buildup }
+        if n >= 840u64 { last += m.buildup }
+        assert !m.drop_trigger
+    }
+    assert early > 15.0 && last > 0.8 * early
+    let pad = VjAudioFrame {
+        live_active: 1u32, rms: 0.012, bands: [0.0,0.0,0.0,0.03,0.0,0.0,0.0,0.0]
+    }
+    for n in 0..60u64 {
+        let m = a.step(pad, MUSIC_DT)
+        if n >= 30u64 { assert m.buildup < 0.10 && !m.drop_trigger }
+    }
+}
+
+test "uneven clustered claps stay below a sustained build" {
+    let a = AudioAnalyzer { mode: .LiveOnly }
+    for n in 0..600u64 {
+        let i = n % 30u64
+        let s: f32 = if i == 0u64 || i == 11u64 || i == 15u64 || i == 24u64 { 0.65 } else { 0.0 }
+        let f = VjAudioFrame {
+            live_active: 1u32, rms: 0.012 + 0.11 * s
+            bands: [0.0, 0.0, 0.0, 0.08 * s, 0.18 * s, 0.24 * s, 0.16 * s, 0.09 * s]
+        }
+        let m = a.step(f, MUSIC_DT)
+        assert m.buildup < 0.3 && !m.drop_trigger
+    }
+}

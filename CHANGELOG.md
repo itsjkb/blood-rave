@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.2.0] — 2026-12-28
+
+### Musical Intelligence
+
+- Live audio now tracks tempo and beat position independently of the built-in synth. The panel shows a dash when tempo is uncertain.
+- Eight frequency bands shape motion, surfaces, lighting and particles across all twelve worlds. Kick, snare and hi-hat hits add short accents.
+- Snare and clap rolls build tension automatically. A manual charge keeps the beat duration it started with through tempo changes.
+
+### Known limitations
+
+- Some sustained or layered rolls lose intensity. Brighter builds can reduce the contrast of the drop.
+- GPU time increased in matched M4 offscreen tests. See [validation notes](bloodrave/native/VALIDATION.md) for timings and pending hardware checks.
+
 ## [2.1.0] — 2026-12-28
 
 ### Added
@@ -38,6 +51,7 @@
 - Kept quiet music visible and improved recovery from stalled audio and controller reconnections.
 - Smoothed camera recentering and rapid world changes. Kept pending audio and video frames through recording shutdown.
 
+[2.2.0]: https://github.com/itsjkb/blood-rave/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/itsjkb/blood-rave/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/itsjkb/blood-rave/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/itsjkb/blood-rave/tree/v1.0.0

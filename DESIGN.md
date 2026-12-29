@@ -43,6 +43,52 @@ Start at **1.00×**. The nine stops are **0.40 · 0.55 · 0.70 · 0.85 · 1.00 �
 | Club | Thin separated beams | Kick opens the fan | Fast travel, wide drops and bright tips with dark gaps |
 | Industrial | Short stroke, clean gaps | Tight contraction on each hit | Stronger contractions and fast sparks, still a short decay |
 
+## Musical motion
+
+Read the eight existing FFT bands from low to high. The bin ranges below use the native 1,024-sample analyzer. Blood smooths the continuous levels and detects fresh attacks separately. Metal uses the levels to move different parts of the same world.
+
+| Band | FFT bins | Sustained response | What to watch from the couch |
+| --- | --- | --- | --- |
+| 0 | 1 | Pressure | Slow changes in apparent depth |
+| 1 | 2–3 | Body | The main outline opens with bass |
+| 2 | 4–7 | Deformation | Surfaces flex across the view |
+| 3 | 8–15 | Flow | Curves and streams turn through the scene |
+| 4 | 16–31 | Material | Pigment deepens locally within the chosen palette |
+| 5 | 32–63 | Edge light | Secondary outlines emerge along the rims |
+| 6 | 64–127 | Sparks | Small groups of particles light up |
+| 7 | 128–510 | Shimmer | Thin filaments pick up moving highlights |
+
+The kick gives the silhouette a short push. A snare catches nearby edges and a hat briefly lights individual tips. A held note should settle without firing more hits. These are spectral cues, so two instruments with overlapping frequencies can drive the same response.
+
+### From a snare build to a breakdown
+
+Repeated sharp attacks in the middle bands can build tension even after the kick disappears. Blood tracks their spacing separately from the short snare accent. Both worlds in a morph share the same tension, camera travel and recent hits. In Metal, older hits light the far end of each path. As the roll speeds up, the distance between flashes shrinks and the geometry draws in.
+
+| World | During a roll | When the drums fall away |
+| --- | --- | --- |
+| Tunnel | Spokes race from the vanishing point to the edges | The ribs breathe and turn again |
+| Fractal | Crystal folds contract and alternating facets light from below | The bore widens and the folds turn with the melody |
+| Lattice | The grid straightens and light moves down the rungs | The joints shrink and sway returns |
+| Vortex | Paired arms wind inward | The helix loosens as its pitch follows the mids |
+| Jelly | Luminous knots climb from the trailing ends to the bell | The tentacles drift apart |
+| Coral | The pods swell and light travels across the pores | The reef opens back into softer ripples |
+| Nebula | Tighter pleats catch a descending wash | The sheets spread into long waves |
+| Mycelia | The vines draw together and relay light between nodes | Small spores remain on the swaying stems |
+| Laser | Sweeps travel from the distant trusses to the near wings | The sweep thins and the center stays open |
+| Circuit | Paired rails converge and carry light toward the viewer | The rails separate and bank with the melody |
+| Flux | Twin ribbons fold together as light travels out from their midpoint | The two waveforms separate |
+| Eclipse | Orbits tighten and opposing highlights move around the core | Wide arcs reappear around the dark disk |
+
+During a breakdown, keep the remaining melody and hats visible. The tension fades when the attacks stop. A deliberate release takes priority over the roll so the full expansion, particle streaks and bloom have room. A roll alone never fires a drop or enables strobe. The synth keeps its own timed rise at 128 BPM.
+
+When live onsets agree, the camera leans into the next beat. If they drift apart, that motion eases away while the spectral responses continue. The gesture clock uses the tempo at press time for a four-beat charge and falls back to two seconds if the tempo is unknown.
+
+### Repeatable listening checks
+
+Run `cd bloodrave && blood test --engine native -k music`. The fixtures start at the analyzer boundary. Each band takes a turn at the same level, followed by silence. The layered test removes the low end, keeps a moving midrange and high ticks, then brings back the kick. In the visual comparison keep camera, mood, palette and energy matched. Watch once hands off, then repeat with a charged release.
+
+For the clock check, feed pulses at 60 Hz with a delayed first onset and a fractional frame period. Start scoring 16 beats after the first onset. Over the following 32 beats, check every frame against the ideal input timestamp. Wrap phase differences into half a beat in either direction before converting to milliseconds. Require tempo within 2 BPM and at least 95% of samples within 50 ms at 100, 120, 128 and 140 BPM. Also remove beats, add weaker offbeats, change tempo and leave a long break. Prediction may soften the camera motion but must never create a hit or postpone a gesture.
+
 ## Reference beats
 
 With effects cleared and the camera centered, repeat a phrase of isolated bass, sustained midrange, a high tick and a drop. Leave a rest to inspect the decay. Use neutral energy first, then both extremes.
@@ -51,6 +97,7 @@ With effects cleared and the camera centered, repeat a phrase of isolated bass, 
 | --- | --- | --- | --- | --- |
 | Tunnel | A ring changes diameter | The ribs twist around the bore | A fine inner edge lights | Perspective opens and the next ring comes through |
 | Jelly | The bell breathes | Tentacles curl independently of the bell | A fine fringe sparkles | The bell expands and the tendrils reappear behind it |
+| Laser | The fan widens | Streams turn across the stage | Hats catch individual tips | Beams gather before a forward rush |
 | Eclipse | The corona swells around a dark core | An orbit bends or tilts | Hairline rays pick out the limb | The rings open, then separate cleanly from the core |
 
 Hold RT during a repeat. Bloom and particle motion should swell while the high lines remain legible. Release it, pulse particles with View, then fire A. Each gesture needs a distinct silhouette or motion. Full LT or latched blackout must leave the stage black even during an invert or drop. Leave strobe off unless the operator explicitly selects it.

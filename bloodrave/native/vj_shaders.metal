@@ -70,6 +70,12 @@ static inline float beat_gain(float4 w, float intensity) {
     return dot(w, float4(0.75, 0.45, 1.20, 1.10)) * sqrt(clamp(intensity, 0.4, 2.2));
 }
 
+// The eight sustained envelopes come from Blood. Soft saturation keeps a
+// quiet voice legible and leaves space above it for the three attack cues.
+static inline float voice(float level) {
+    return level / (0.36 + level);
+}
+
 // Blood owns the gesture and echo clocks. Here a tap is 5/8 of full pressure.
 static inline float charge(constant VjFrame &u) {
     return float(u.fx_flags >> 24u) * (1.0 / 255.0);
@@ -77,6 +83,15 @@ static inline float charge(constant VjFrame &u) {
 
 static inline float pressure(constant VjFrame &u) {
     return saturate(u.drop_flash * 0.625);
+}
+
+// The synth has its own riser. A real release takes precedence over a roll.
+static inline float roll_tension(constant VjFrame &u) {
+    // Ringing snares typically pass through 0.15, 0.35 and 0.60.
+    // Reach most of the silhouette change before the detector saturates.
+    float t = saturate(1.07 * (u.buildup - 0.045));
+    return (u.audio_source == 2u ? 0.0 : t * (2.0 - t))
+         * (1.0 - saturate(u.drop_flash * 1.8)) * (1.0 - 0.22 * charge(u));
 }
 
 static inline float impact(constant VjFrame &u, float4 w) {
@@ -258,7 +273,7 @@ kernel void update_particles(
         sin(q.y * 1.7 + q.z) - cos(q.z * 1.3 - u.time_sec),
         cos(q.z * 1.5 + q.x) - sin(q.x * 1.9 + u.time_sec),
         sin(q.x * 1.4 - q.y)
-    ) * (0.65 + u.mid * 1.4 + u.high * 1.2);
+    ) * (0.65 + voice(u.bands[3]) * 1.75 + voice(u.bands[6]) * 0.75);
 
     // Kick, Snare & Hi-Hat percussion shockwave impulses
     float gather = charge(u);
@@ -332,33 +347,47 @@ static inline float2 kfold(float2 p, float n) {
 }
 
 static inline float sdf_tunnel(float3 p, constant VjFrame &u) {
-    float twist = p.z * 0.14 + (p.z - u.cam_z) * u.mid * 0.08 + u.time_sec * 0.25;
+    float draw = roll_tension(u);
+    float aperture = 1.0 - 0.57 * draw;
+    float body = voice(u.bands[1]);
+    float flex = voice(u.bands[2]);
+    float flow = voice(u.bands[3]);
+    float twist = p.z * 0.14 + (p.z - u.cam_z) * (flow * 0.090 + draw * 0.19) + u.time_sec * 0.25;
     p.xy = rot2(twist) * p.xy;
+    p.xy *= float2(1.0 - flex * 0.11, 1.0 + flex * 0.14);
     p.xy = kfold(p.xy, u.symmetry);
 
     float3 q = p;
     q.z = fmod(q.z + 1000.0, 2.2) - 1.1;
 
-    float wall = 2.65 + 0.35 * sin(p.z * 0.8 + u.time_sec * 2.0) + u.bass * 0.45 - length(p.xy);
-    float3 b = abs(q - float3(1.55 + u.kick * 0.22, 0.0, 0.0)) - float3(0.18 + u.bass * 0.12, 0.14, 0.72);
+    float wall = (2.65 + 0.35 * sin(p.z * 0.8 + u.time_sec * 2.0) + body * 0.55) * aperture - length(p.xy);
+    float open = body * 0.34 + u.kick * 0.20;
+    float3 b = abs(q - float3((1.55 + open) * aperture, 0.0, 0.0))
+             - float3(0.18 + body * 0.10, 0.14, 0.72) * float3(aperture, aperture, 1.0);
     float strut = length(max(b, 0.0)) + min(max(b.x, max(b.y, b.z)), 0.0);
-    float ring = abs(length(float2(length(p.xy) - (1.85 + u.kick * 0.25), q.z)) - 0.10);
+    float ring = abs(length(float2(length(p.xy) - (1.85 + open) * aperture, q.z)) - 0.10);
 
     return min(min(abs(wall) + 0.04, strut), ring);
 }
 
-static inline float sdf_fractal(float3 p, constant VjFrame &u) {
+// Shared between both distance fields throughout a morph. Calculate
+// sustained controls once, outside the march, and keep attacks independent.
+struct Motion {
+    float body, flex, flow, edge, draw;
+};
+
+static inline float sdf_fractal(float3 p, constant VjFrame &u, Motion m) {
     float3 q = p;
     q.z = fmod(q.z + 1000.0, 6.0) - 3.0;
-    q.xy = rot2(u.time_sec * 0.35 + u.bass * 0.4) * q.xy;
-    q.yz = rot2(u.time_sec * 0.27 - u.mid * 0.3) * q.yz;
+    q.xy = rot2(u.time_sec * 0.35 + m.flow * 0.65 + q.z * m.draw * 0.31) * q.xy;
+    q.yz = rot2(u.time_sec * 0.27 - m.flex * 0.52) * q.yz;
 
     float scale = 1.0;
-    float fold_offset = 1.05 + u.bass * 0.28 + u.kick * 0.20;
+    float fold_offset = 1.05 + m.body * 0.32 + u.kick * 0.20 - 0.23 * m.draw;
     for (int i = 0; i < 4; i++) {
         q = abs(q) - float3(fold_offset * 0.55);
-        q.xy = rot2(0.65 + u.mid * 0.25) * q.xy;
-        q.xz = rot2(0.45 + u.high * 0.20) * q.xz;
+        q.xy = rot2(0.65 + m.flex * 0.21) * q.xy;
+        q.xz = rot2(0.45 + m.flow * 0.12) * q.xz;
         float r2 = dot(q, q);
         float k = clamp(1.35 / max(r2, 0.18), 0.75, 2.2);
         q *= k;
@@ -366,43 +395,45 @@ static inline float sdf_fractal(float3 p, constant VjFrame &u) {
     }
     float crystal = (length(q) - 0.65) / scale;
 
-    float3 g = p * 1.15 + float3(0.0, 0.0, u.time_sec * 0.5);
-    float gyroid = abs(dot(sin(g), cos(g.yzx))) / 1.15 - 0.03;
+    float3 g = p * 1.15 + float3(p.xy * (0.26 * m.draw), u.time_sec * 0.5);
+    float gyroid = abs(dot(sin(g), cos(g.yzx))) / 1.15 - (0.024 + m.edge * 0.025);
 
-    return max(min(crystal, gyroid), 1.4 - length(p.xy));
+    return max(min(crystal, gyroid), 1.4 - 0.48 * m.draw - length(p.xy));
 }
 
-static inline float sdf_lattice(float3 p, constant VjFrame &u) {
+static inline float sdf_lattice(float3 p, constant VjFrame &u, Motion m) {
     float3 q = p;
-    q.x += sin(q.z * 0.45 + u.time_sec * 1.2) * (0.7 + u.bass * 0.6);
-    q.y += cos(q.z * 0.38 - u.time_sec * 0.9) * (0.7 + u.mid * 0.6);
+    float sway = (0.66 + 0.72 * m.flex) * (1.0 - 0.76 * m.draw);
+    q.x += sin(q.z * 0.45 + u.time_sec * 1.2 + m.flow * 1.5) * sway;
+    q.y += cos(q.z * 0.38 - u.time_sec * 0.9 + m.flow) * sway;
+    q.xy *= 1.0 + 0.39 * m.draw;
 
     float3 cell = fmod(q + 1000.0, 2.8) - 1.4;
-    float bx = length(cell.yz) - (0.09 + u.bass * 0.07);
-    float by = length(cell.xz) - (0.09 + u.mid * 0.07);
-    float bz = length(cell.xy) - (0.09 + u.high * 0.07);
+    float bx = length(cell.yz) - (0.09 + m.body * 0.085);
+    float by = length(cell.xz) - (0.09 + m.flex * 0.075);
+    float bz = length(cell.xy) - (0.09 + m.edge * 0.065);
     float beams = min(bx, min(by, bz));
-    float orb = length(cell) - (0.28 + u.kick * 0.24 + pressure(u) * 0.25);
+    float orb = length(cell) - (0.24 + m.body * 0.22 + m.draw * 0.17 + u.kick * 0.24 + pressure(u) * 0.25);
 
     float corridor = 0.85 - length(p.xy);
     return max(min(beams, orb), corridor);
 }
 
-static inline float sdf_vortex(float3 p, constant VjFrame &u) {
+static inline float sdf_vortex(float3 p, constant VjFrame &u, Motion m) {
     float3 q = p;
     float r = length(q.xy);
     float angle = polar_angle(q.xy);
 
-    float swirl = angle + 2.2 / (r + 0.45) - u.time_sec * 1.2 - u.mid * 0.8 + q.z * 0.35;
-    float arms = sin(swirl * floor(max(u.symmetry, 3.0))) * (0.25 + u.bass * 0.25);
+    float swirl = angle + (2.2 + 1.8 * m.draw) / (r + 0.45) - u.time_sec * 1.2 - m.flow * 1.1 + q.z * 0.35;
+    float arms = sin(swirl * floor(max(u.symmetry, 3.0))) * (0.23 + m.flex * 0.30);
 
     float3 tq = q;
     tq.z = fmod(tq.z + 1000.0, 3.0) - 1.5;
-    float torus = length(float2(r - (1.7 + arms + u.kick * 0.3), tq.z)) - (0.14 + u.mid * 0.08);
+    float torus = length(float2(r - (1.7 + arms + m.body * 0.40 + u.kick * 0.3 - m.draw * 0.40), tq.z)) - (0.13 + m.body * 0.11);
 
-    float2 hp = rot2(q.z * 0.65 - u.time_sec * 1.4) * q.xy;
+    float2 hp = rot2(q.z * 0.65 - u.time_sec * 1.4 + m.draw * 0.44 * (q.z - u.cam_z)) * q.xy;
     hp = kfold(hp, max(u.symmetry, 4.0));
-    float ribbon = length(hp - float2(1.25 + 0.35 * sin(q.z + u.time_sec), 0.0)) - (0.06 + u.high * 0.05);
+    float ribbon = length(hp - float2(1.25 - 0.27 * m.draw + 0.35 * sin(q.z + u.time_sec + m.flow), 0.0)) - (0.06 + m.edge * 0.05);
 
     return min(torus, ribbon);
 }
@@ -413,31 +444,42 @@ static inline float smin(float a, float b, float k) {
 }
 
 // Scene 4 (Key 5): Bioluminescent Jellyfish & Undulating Tentacle Reef (Organic)
-static inline float sdf_jelly(float3 p, constant VjFrame &u) {
-    float3 q = p;
+static inline float3 jelly_space(float3 p, constant VjFrame &u, float draw) {
     // Let the reef pass the camera while the bell drifts in and out of view.
     // A side view keeps the tentacles visible even at the peak of a contraction.
     float t = u.time_sec;
     float3 cell = p - float3(0.42 * sin(0.68 * t), -0.44 + 0.17 * cos(0.72 * t),
                              u.cam_z + 5.48 + 0.74 * sin(u.cam_z * 0.32));
-    cell.xy = rot2(0.22 * sin(0.72 * t) - 0.15) * cell.xy;
+    cell.xy = rot2((0.22 * sin(0.72 * t) - 0.15) * (1.0 - draw)) * cell.xy;
     cell.yz = rot2(0.24 + 0.12 * cos(0.48 * t)) * cell.yz;
-    float pulse = 1.0 + 0.10 * sin(t * 2.6) + u.kick * 0.12 + u.bass * 0.10 + pressure(u) * 0.12;
+    return cell;
+}
+
+static inline float sdf_jelly(float3 p, constant VjFrame &u) {
+    float3 q = p;
+    float draw = roll_tension(u);
+    float3 cell = jelly_space(p, u, draw);
+    float t = u.time_sec;
+    float pulse = 1.0 + 0.075 * sin(t * 2.6) + u.kick * 0.17 + voice(u.bands[1]) * 0.13 + pressure(u) * 0.12;
     float a = polar_angle(cell.xz);
     float rib = cos(a * 12.0 + cell.y * 1.6 + t * 0.65);
     float r = length(cell.xz);
     float skirt = 0.09 * rib + 0.06 * sin(a * 6.0 - t * 2.2);
-    float shell = length(float2(r, cell.y * (1.28 + 0.15 * u.kick))) - 1.18 * pulse;
+    float shell = length(float2(r, cell.y * (1.28 + 0.15 * u.kick - 0.54 * draw))) - 1.18 * pulse * (1.0 - 0.28 * draw);
     float bell = max(abs(shell - 0.055 * rib * smoothstep(0.1, 1.0, r)) - 0.026, cell.y - skirt);
     float hem = length(float2(shell - 0.055 * rib, cell.y - skirt)) - 0.036;
     bell = min(bell, hem);
 
     float h = max(cell.y, 0.0);
-    float2 drift = h * float2(sin(h * 2.15 - t * 1.8 + u.mid), cos(t + h * 2.4)) * (0.08 + 0.085 * u.mid);
-    float2 tp = kfold(cell.xz + drift, 9.0);
-    tp.x -= 0.84 * pulse - h * 0.14 + 0.13 * sin(h * 3.1 - t * 2.5 + 2.0 * u.mid);
-    tp.y += 0.09 * cos(h * 4.5 + t * 2.4);
-    float tentacle = length(tp) - (0.034 + u.high * 0.016) * saturate(1.2 - 0.35 * h);
+    float flex = voice(u.bands[2]);
+    float flow = voice(u.bands[3]);
+    float2 drift = h * float2(sin(h * 2.15 - t * 1.8 + flow * 1.5), cos(t + h * 2.4 + flow)) * (0.065 + 0.19 * flex);
+    float2 tp = kfold(cell.xz + drift * (1.0 - 0.96 * draw), 9.0);
+    float spread = 0.84 * pulse - h * 0.14 + (0.10 + 0.085 * flex) * sin(h * 3.1 - t * 2.5 + 2.4 * flow);
+    float bundle = 0.14 + 0.50 * exp2(-5.0 * h) + 0.04 * sin(h * 6.0 + t * 5.0);
+    tp.x -= mix(spread, bundle, draw);
+    tp.y += (0.09 - 0.07 * draw) * cos(h * 4.5 + t * 2.4 - flow * 2.0);
+    float tentacle = length(tp) - (0.034 + voice(u.bands[5]) * 0.016 + 0.018 * draw) * saturate(1.2 - (0.35 - 0.16 * draw) * h);
     tentacle = max(tentacle, max(-0.28 - cell.y, h - 2.75 - 0.26 * sin(4.0 * a + t)));
 
     // Smooth-blended organic drifting plankton orbs
@@ -449,49 +491,49 @@ static inline float sdf_jelly(float3 p, constant VjFrame &u) {
 }
 
 // Scene 5 (Key 6): Breathing Organic Coral & Cellular Metaball Cavern (Organic)
-static inline float sdf_coral(float3 p, constant VjFrame &u) {
+static inline float sdf_coral(float3 p, constant VjFrame &u, Motion m) {
     float3 q = p;
     // Multi-octave organic domain warp (feels like living tissue / reef)
-    float t = u.time_sec * 0.65;
-    q += 0.42 * sin(q.yzx * 0.85 + float3(t, -t * 0.8, t * 1.1));
-    q += 0.20 * cos(q.zxy * 1.9 - float3(t * 1.3, t, -t * 0.9)) * (0.8 + u.mid * 0.6);
+    float t = u.time_sec * 0.65 + m.flow * 0.72;
+    q += (0.34 + m.flex * 0.28) * sin(q.yzx * 0.85 + float3(t, -t * 0.8, t * 1.1));
+    q += 0.20 * cos(q.zxy * 1.9 - float3(t * 1.3, t, -t * 0.9)) * (0.7 + m.flex * 0.8);
 
     // Living gyroid coral reef walls
     float g1 = dot(sin(q * 1.05), cos(q.yzx * 1.05));
-    float g2 = dot(sin(q * 2.25 + t * 0.5), cos(q.zxy * 2.25)) * 0.35;
-    float coral = abs(g1 + g2) * 0.48 - (0.12 + u.bass * 0.14 + u.kick * 0.10);
+    float g2 = dot(sin(q * 2.25 + t * 0.5 + m.draw * 2.0), cos(q.zxy * 2.25)) * 0.35;
+    float coral = abs(g1 + g2) * 0.48 - (0.105 + m.body * 0.13 + m.draw * 0.054 + u.kick * 0.10);
 
     // Smooth-blended floating metaball pods pulsing along the corridor
-    float3 m = p;
-    m.z = fmod(m.z + 1000.0, 4.0) - 2.0;
+    float3 pod = p;
+    pod.z = fmod(pod.z + 1000.0, 4.0) - 2.0;
     float3 a = float3(sin(t * 1.4) * 1.3, cos(t * 1.1) * 1.1, 0.0);
     float3 b = float3(-cos(t * 1.2) * 1.3, sin(t * 1.5) * 1.1, 0.4);
-    float pod_a = length(m - a) - (0.38 + u.kick * 0.22);
-    float pod_b = length(m - b) - (0.34 + u.bass * 0.20);
+    float pod_a = length(pod - a) - (0.38 + m.draw * 0.24 + u.kick * 0.22);
+    float pod_b = length(pod - b) - (0.34 + m.body * 0.24 + m.draw * 0.22);
     float pods = smin(pod_a, pod_b, 0.55);
 
-    float corridor = 0.95 - length(p.xy);
+    float corridor = 1.07 - m.draw * 0.39 - length(p.xy);
     return max(smin(coral, pods, 0.35), corridor);
 }
 
 // Scene 6 (Key 7): Flowing Cosmic Nebula & Silk Aurora Tendrils (Organic)
-static inline float sdf_nebula(float3 p, constant VjFrame &u) {
+static inline float sdf_nebula(float3 p, constant VjFrame &u, Motion m) {
     float3 q = p;
-    float t = u.time_sec * 0.55;
-    q.xy = rot2(q.z * 0.12 + sin(t * 0.6) * 0.45) * q.xy;
+    float t = u.time_sec * 0.55 + 0.82 * m.flow;
+    q.xy = rot2((q.z - u.cam_z) * 0.21 * m.draw + q.z * 0.12 + sin(t * 0.6) * 0.45) * q.xy;
 
     // Undulating silky aurora sheets warped smoothly through 3D space
-    float w1 = sin(q.x * 1.1 + q.z * 0.55 + t * 1.4) * (0.65 + u.bass * 0.45)
-             + cos(q.z * 0.9 - t * 1.1) * (0.35 + u.mid * 0.35);
-    float sheet1 = abs(q.y - w1 + 1.15) - (0.04 + u.high * 0.03);
+    float w1 = sin(q.x * (1.1 + 0.9 * m.draw) + q.z * 0.55 + t * 1.4) * (0.65 + m.body * 0.45)
+             + cos(q.z * 0.9 - t * 1.1) * (0.35 + m.flex * 0.35);
+    float sheet1 = abs(q.y - w1 + 1.15 - 0.34 * m.draw) - (0.04 + m.edge * 0.03);
 
-    float w2 = cos(q.y * 1.05 - q.z * 0.50 + t * 1.2) * (0.65 + u.mid * 0.45)
-             + sin(q.z * 0.8 + t * 0.9) * (0.35 + u.bass * 0.35);
-    float sheet2 = abs(q.x - w2 - 1.15) - (0.04 + u.high * 0.03);
+    float w2 = cos(q.y * (1.05 + 0.9 * m.draw) - q.z * 0.50 + t * 1.2) * (0.65 + m.flex * 0.45)
+             + sin(q.z * 0.8 + t * 0.9) * (0.35 + m.body * 0.35);
+    float sheet2 = abs(q.x - w2 - 1.15) - (0.04 + m.edge * 0.03);
 
     // Secondary mirrored silk ribbon with soft organic pinch
     float w3 = sin((q.x + q.y) * 0.85 + q.z * 0.45 - t * 1.6) * (0.85 + u.kick * 0.35);
-    float sheet3 = abs(q.y + w3 - 1.25) - 0.045;
+    float sheet3 = abs(q.y + w3 - 1.25 + 0.34 * m.draw) - 0.045;
 
     float d = smin(sheet1, sheet2, 0.45);
     d = smin(d, sheet3, 0.45);
@@ -499,22 +541,23 @@ static inline float sdf_nebula(float3 p, constant VjFrame &u) {
 }
 
 // Scene 7 (Key 8): Living Mycelium / Botanical Neural Canopy (Organic)
-static inline float sdf_mycelium(float3 p, constant VjFrame &u) {
+static inline float sdf_mycelium(float3 p, constant VjFrame &u, Motion m) {
     float3 q = p;
-    float t = u.time_sec * 0.45;
-    // Swaying organic branch warp
-    q.x += sin(q.y * 0.7 + q.z * 0.35 + t) * 0.42;
-    q.y += cos(q.x * 0.7 - q.z * 0.30 + t * 0.9) * 0.42;
+    float t = u.time_sec * 0.45 + m.flow * 1.1;
+    float sway = (0.33 + 0.38 * m.flex) * (1.0 - 0.78 * m.draw);
+    q.x += sin(q.y * 0.7 + q.z * 0.35 + t) * sway;
+    q.y += cos(q.x * 0.7 - q.z * 0.30 + t * 0.9) * sway;
 
+    q.xy *= 1.0 + 0.38 * m.draw;
     float3 cell = fmod(q + 1000.0, 3.2) - 1.6;
     // Curved organic vine/axon filaments connecting nodes smoothly
-    float v1 = length(cell.xy - float2(0.35 * sin(cell.z * 1.8 + t), 0.35 * cos(cell.z * 1.8 - t))) - (0.055 + u.high * 0.035);
-    float v2 = length(cell.yz - float2(0.35 * cos(cell.x * 1.8 - t), 0.35 * sin(cell.x * 1.8 + t))) - (0.055 + u.mid * 0.035);
-    float v3 = length(cell.xz - float2(0.35 * sin(cell.y * 1.8 + t), 0.35 * cos(cell.y * 1.8 + t))) - (0.055 + u.bass * 0.040);
+    float v1 = length(cell.xy - float2((0.35 - 0.22 * m.draw) * sin(cell.z * 1.8 + t), 0.35 * cos(cell.z * 1.8 - t))) - (0.055 + m.edge * 0.035);
+    float v2 = length(cell.yz - float2(0.35 * cos(cell.x * 1.8 - t), (0.35 - 0.22 * m.draw) * sin(cell.x * 1.8 + t))) - (0.055 + m.flex * 0.035);
+    float v3 = length(cell.xz - float2((0.35 - 0.22 * m.draw) * sin(cell.y * 1.8 + t), 0.35 * cos(cell.y * 1.8 + t))) - (0.055 + m.body * 0.040);
     float vines = smin(v1, smin(v2, v3, 0.22), 0.22);
 
     // Glowing synaptic spore bulbs where tendrils intersect
-    float spore = length(cell) - (0.24 + u.kick * 0.22 + pressure(u) * 0.18);
+    float spore = length(cell) - (0.22 + 0.21 * m.body + 0.22 * m.draw + u.kick * 0.22 + pressure(u) * 0.18);
 
     float corridor = 0.88 - length(p.xy);
     return max(smin(vines, spore, 0.28), corridor);
@@ -524,18 +567,23 @@ static inline float sdf_mycelium(float3 p, constant VjFrame &u) {
 static inline float sdf_laser_stage(float3 p, constant VjFrame &u) {
     float3 q = p;
     q.z = fmod(q.z + 1000.0, 4.4) - 2.2;
+    float draw = roll_tension(u);
 
     // Sweeping overhead fan of razor-thin club laser beams anchored to ceiling rig emitters
-    float sweep = sin(u.time_sec * 1.15 + u.mid * 1.4) * 0.65;
+    float sweep = sin(u.time_sec * 1.15 + voice(u.bands[3]) * 0.95) * (0.57 - 0.51 * draw);
     float3 lp = q - float3(0.0, 2.35, 0.0);
     lp.xy = rot2(sweep) * lp.xy;
     // Polar fan of 7 crisp laser sheets radiating downward
-    float ang = polar_angle(lp.xy);
+    float ang = polar_angle(float2(-lp.y, lp.x));
     float fan_n = 7.0 + floor(clamp(u.symmetry * 0.5, 0.0, 4.0));
-    float sector = 3.1415926 / fan_n;
-    float fa = abs(fmod(ang + 6.2831853, sector) - sector * 0.5);
+    float sector = (2.80 + 0.68 * voice(u.bands[1]) + 0.17 * u.kick) * (1.0 - 0.34 * draw) / fan_n;
+    float fa = abs(fract(ang / sector + 0.5) - 0.5) * sector;
     float beam_r = length(lp.xy);
-    float laser_fan = length(float2(fa * beam_r, lp.z)) - (0.018 + u.high * 0.022 + u.snare * 0.025);
+    float laser_fan = length(float2(fa * beam_r, lp.z)) - (0.018 + voice(u.bands[5]) * 0.022 + u.snare * 0.015);
+    // Pull the overhead sheets to the sides. The full fan opens again
+    // on release, including the space reserved for the drop in the middle.
+    laser_fan = max(laser_fan, abs(ang) - 3.2);
+    laser_fan += 0.40 * draw * draw * (1.0 - smoothstep(0.08, 1.05, abs(q.x)));
 
     // Side cross-rig strobe beams sweeping in opposite phase
     float3 side_p = float3(abs(q.x) - 2.6, q.y, q.z);
@@ -544,7 +592,7 @@ static inline float sdf_laser_stage(float3 p, constant VjFrame &u) {
 
     // Horizontal liquid-sky laser scan plane rising/falling with vocals & bass
     float plane_y = sin(u.time_sec * 1.6 + q.z * 0.9) * (0.65 + u.bass * 0.55) - 0.55;
-    float scan_plane = abs(q.y - plane_y) - (0.014 + u.mid * 0.016);
+    float scan_plane = abs(q.y - plane_y) - (0.014 + voice(u.bands[2]) * 0.016);
     // Modulate plane into crisp laser slats
     float slats = abs(sin(q.x * 3.8 + u.time_sec * 2.5)) * 0.12;
     float liquid_sky = max(scan_plane, slats - 0.04);
@@ -556,11 +604,15 @@ static inline float sdf_laser_stage(float3 p, constant VjFrame &u) {
 }
 
 // Scene 9 (Key 10 / -): Cyberpunk PCB Circuit Canyon
-static inline float sdf_circuit(float3 p, constant VjFrame &u) {
+static inline float sdf_circuit(float3 p, constant VjFrame &u, Motion m) {
     float3 q = p;
-    // Mirror horizontally & vertically into an infinite 4-wall microchip canyon
+    // A shallow banking turn follows the circuit without a second
+    // trigonometric evaluation for every step along the ray.
+    float ripple = sin((q.z - u.cam_z) * 0.72 + u.time_sec + 1.7 * m.flow);
+    float bank = ripple * 0.28 * m.flex + 0.46 * m.flow;
+    q.xy = (q.xy + float2(q.y, -q.x) * bank) * (rsqrt(1.0 + bank * bank) * (1.0 + 0.21 * m.draw));
     float3 a = abs(q);
-    float wall_dist = 2.15 + u.bass * 0.25 - max(a.x, a.y);
+    float wall_dist = 2.15 + m.body * 0.32 - max(a.x, a.y);
 
     // Quantized orthogonal PCB grid coordinates on the canyon walls
     float2 grid_uv = (a.x > a.y) ? float2(q.y, q.z) : float2(q.x, q.z);
@@ -575,104 +627,109 @@ static inline float sdf_circuit(float3 p, constant VjFrame &u) {
     float trace = (h > 0.72) ? diag_trace : trace_line;
 
     // Solder pad vias at trace junctions pulsing on snare/hat hits
-    float via = length(cell_f) - (0.10 + u.snare * 0.06 + u.high * 0.04);
+    float via = length(cell_f) - (0.10 + u.snare * 0.06 + m.edge * 0.05);
     float pcb_relief = min(trace - 0.045, via);
 
     // Combine canyon walls with raised luminous circuit traces
     float canyon = max(abs(wall_dist) - 0.05, pcb_relief * 0.45);
 
     // Pulsing floating data bus rails rushing down the center
-    float3 rail_p = float3(abs(q.x) - (1.25 + u.kick * 0.16), abs(q.y) - 1.25, fmod(q.z + 1000.0, 1.6) - 0.8);
-    float3 rb = abs(rail_p) - float3(0.055 + u.bass * 0.04, 0.055, 0.55);
+    float rail = 1.25 + u.kick * 0.16 - m.draw * 0.36;
+    float3 rail_p = float3(abs(q.xy) - rail, fmod(q.z + 1000.0, 1.6) - 0.8);
+    float3 rb = abs(rail_p) - float3(0.055 + m.body * 0.06, 0.055, 0.55 + 0.16 * m.draw);
     float rails = length(max(rb, 0.0)) + min(max(rb.x, max(rb.y, rb.z)), 0.0);
 
     return min(canyon, rails);
 }
 
 // Scene 10 (Key 11 / =): MilkDrop-Style Swirling Fluid Fluxfield + 3D FFT Waveform Ribbon
-static inline float sdf_fluxfield(float3 p, constant VjFrame &u) {
+static inline float sdf_fluxfield(float3 p, constant VjFrame &u, Motion m) {
     float3 q = p;
     float t = u.time_sec * 0.75;
 
     // Classic MilkDrop-style swirling curl-warped space
     float r = length(q.xy);
-    q.xy = rot2(r * 0.45 - t * 0.65 + q.z * 0.18) * q.xy;
+    q.xy = rot2(r * (0.45 + 0.58 * m.draw) - t * 0.65 + m.flow * 0.91 + q.z * 0.18) * q.xy;
     float3 w = q;
     w.xy += 0.55 * float2(sin(w.y * 1.4 + w.z * 0.6 + t), cos(w.x * 1.4 - w.z * 0.6 - t * 0.9));
-    w.xy += 0.28 * float2(cos(w.x * 2.6 - t * 1.4), sin(w.y * 2.6 + t * 1.2)) * (0.7 + u.mid * 0.8);
+    w.xy += 0.28 * float2(cos(w.x * 2.6 - t * 1.4), sin(w.y * 2.6 + t * 1.2)) * (0.6 + m.flex * 0.90);
 
     // Swirling fluid plasma rings
-    float fluid = abs(sin(length(w.xy) * 2.2 - t * 2.4 + w.z * 0.5)) * 0.24 - (0.03 + u.bass * 0.04);
+    float fluid = abs(sin(length(w.xy) * 2.2 - t * 2.4 + w.z * 0.5)) * 0.24 - (0.03 + m.body * 0.04);
 
     // Live 3D FFT Oscilloscope Waveform Ribbon snaking down the center of the fluxfield!
     float band_pos = clamp((p.x + 2.2) / 4.4, 0.0, 0.999) * 7.0;
     uint bi0 = uint(floor(band_pos));
     uint bi1 = min(bi0 + 1u, 7u);
     float b_val = mix(u.bands[bi0], u.bands[bi1], fract(band_pos));
-    float wave_y = sin(p.x * 2.8 + p.z * 1.4 - t * 4.5) * (0.35 + b_val * 0.95);
+    float wave_y = sin(p.x * (2.8 + 2.0 * m.draw) + p.z * 1.4 + m.flow - t * 4.5) * (0.35 + b_val * 0.80 + m.body * 0.25);
     float3 wp = float3(p.x, p.y - wave_y, fmod(p.z + 1000.0, 3.0) - 1.5);
     float ribbon = length(float2(wp.y, wp.z)) - (0.045 + u.kick * 0.06 + b_val * 0.05);
 
     // Mirrored twin harmonic wave
-    float wave_y2 = -wave_y * 0.85 + 0.25 * cos(p.x * 3.5 - t * 3.2);
+    float wave_y2 = -wave_y * 0.85 + (0.25 - 0.21 * m.draw) * cos(p.x * 3.5 - t * 3.2);
     float3 wp2 = float3(p.x, p.y - wave_y2, fmod(p.z + 1001.5, 3.0) - 1.5);
-    float ribbon2 = length(float2(wp2.y, wp2.z)) - (0.035 + u.high * 0.04);
+    float ribbon2 = length(float2(wp2.y, wp2.z)) - (0.035 + m.edge * 0.04);
 
     float d_rib = smin(ribbon, ribbon2, 0.18);
-    return min(d_rib, max(fluid, 0.95 - r));
+    return min(d_rib, max(fluid, 0.95 - m.draw * 0.32 - r));
 }
 
 // Scene 11 (Key 12 / \): Deep Space Gravitational Eclipse & Planetary Rings
-static inline float sdf_eclipse(float3 p, constant VjFrame &u) {
+static inline float eclipse_radius(constant VjFrame &u, Motion m) {
+    return 1.15 + u.kick * 0.22 + m.body * 0.18;
+}
+
+static inline float sdf_eclipse(float3 p, constant VjFrame &u, Motion m) {
     float3 q = p;
     // Approach and recede without flying through the occulting sphere.
     q.z -= u.cam_z + 5.3 + 0.85 * sin(u.cam_z * 0.28);
 
     // Blazing solar/black-hole corona ring surrounding a pitch-black occulted sphere
-    float core_r = 1.15 + u.kick * 0.22 + u.bass * 0.14;
+    float core_r = eclipse_radius(u, m);
     float corona_shell = abs(length(q) - core_r) - (0.035 + u.kick * 0.05);
 
     // Tilted concentric planetary accretion rings orbiting the eclipse
     float3 rq = q;
-    rq.yz = rot2(0.95 + sin(u.time_sec * 0.35) * 0.25 + u.mid * 0.25) * rq.yz;
+    rq.yz = rot2(0.95 + sin(u.time_sec * 0.35 + m.flow * 1.7) * 0.25 + m.flex * 0.42 + m.draw * 0.27) * rq.yz;
     rq.xz = rot2(u.time_sec * 0.45) * rq.xz;
     float r_ring = length(rq.xz);
-    float ring1 = length(float2(r_ring - (2.05 + u.bass * 0.25), rq.y)) - (0.032 + u.mid * 0.03);
-    float ring2 = length(float2(r_ring - (2.65 + u.kick * 0.28), rq.y)) - (0.025 + u.high * 0.03);
+    float ring1 = length(float2(r_ring - (2.05 + m.body * 0.25 - m.draw * 0.36), rq.y)) - (0.032 + m.flex * 0.03);
+    float ring2 = length(float2(r_ring - (2.65 + u.kick * 0.28 - m.draw * 0.70), rq.y)) - (0.025 + m.edge * 0.03);
 
     // Second perpendicular orbital halo
     float3 rq2 = q;
-    rq2.xy = rot2(-0.65 - u.time_sec * 0.25) * rq2.xy;
+    rq2.xy = rot2(-0.65 - u.time_sec * 0.25 + m.flow - m.draw * 0.74) * rq2.xy;
     rq2.yz = rot2(1.15) * rq2.yz;
     float ring3 = length(float2(length(rq2.xz) - (1.68 + u.snare * 0.22), rq2.y)) - 0.024;
 
     // Gravitational starburst light rays radiating out from behind the eclipse
     float2 sp = kfold(q.xy, 10.0);
-    sp = rot2(0.15 * sin(u.time_sec * 0.8 + q.z * 0.4)) * sp;
+    sp = rot2((0.15 + 0.23 * m.draw) * sin(u.time_sec * 0.8 + q.z * 0.4 + m.flow * 1.35)) * sp;
     float ray = max(length(float2(sp.y, q.z)) - (0.020 + u.high * 0.025), core_r - length(q.xy));
 
     return min(min(corona_shell, min(ring1, min(ring2, ring3))), ray);
 }
 
-static inline float eval_scene(float3 p, uint idx, constant VjFrame &u) {
+static inline float eval_scene(float3 p, uint idx, constant VjFrame &u, Motion m) {
     if (idx == 0u) return sdf_tunnel(p, u);
-    if (idx == 1u) return sdf_fractal(p, u);
-    if (idx == 2u) return sdf_lattice(p, u);
-    if (idx == 3u) return sdf_vortex(p, u);
+    if (idx == 1u) return sdf_fractal(p, u, m);
+    if (idx == 2u) return sdf_lattice(p, u, m);
+    if (idx == 3u) return sdf_vortex(p, u, m);
     if (idx == 4u) return sdf_jelly(p, u);
-    if (idx == 5u) return sdf_coral(p, u);
-    if (idx == 6u) return sdf_nebula(p, u);
-    if (idx == 7u) return sdf_mycelium(p, u);
+    if (idx == 5u) return sdf_coral(p, u, m);
+    if (idx == 6u) return sdf_nebula(p, u, m);
+    if (idx == 7u) return sdf_mycelium(p, u, m);
     if (idx == 8u) return sdf_laser_stage(p, u);
-    if (idx == 9u) return sdf_circuit(p, u);
-    if (idx == 10u) return sdf_fluxfield(p, u);
-    return sdf_eclipse(p, u);
+    if (idx == 9u) return sdf_circuit(p, u, m);
+    if (idx == 10u) return sdf_fluxfield(p, u, m);
+    return sdf_eclipse(p, u, m);
 }
 
-static inline float map_world(float3 p, constant VjFrame &u) {
-    float d0 = eval_scene(p, u.scene_a, u);
+static inline float map_world(float3 p, constant VjFrame &u, Motion m) {
+    float d0 = eval_scene(p, u.scene_a, u, m);
     if (u.scene_morph <= 0.001 || u.scene_a == u.scene_b) return d0;
-    float d1 = eval_scene(p, u.scene_b, u);
+    float d1 = eval_scene(p, u.scene_b, u, m);
     return mix(d0, d1, u.scene_morph);
 }
 
@@ -684,14 +741,68 @@ static inline float2 shape_lens(float2 uv, float4 w, float hit, constant VjFrame
     float2 bend = sin(uv.yx * float2(7.0, 5.0) + u.time_sec * float2(0.74, -0.62) + u.mid);
     float bevel = max(max(abs(axis.x), abs(axis.y)), dot(abs(axis), float2(0.77)));
     float2 lens = uv * (1.0 + w.w * (bevel - 1.0 + 0.12 * hit));
-    lens += bend * min(r, 0.55) * (0.055 + 0.085 * u.mid)
-          * (w.x * 1.15 + w.y * 0.62 + w.z * 0.17);
-    lens.y += w.y * 0.035 * sin(4.0 * uv.x + u.time_sec * 0.48 + u.mid);
+    float flex = voice(u.bands[2]);
+    float flow = voice(u.bands[3]);
+    lens += bend * min(r, 0.55) * (0.055 + 0.10 * flex)
+          * (w.x * 1.15 + w.y * 0.62 + w.z * 0.28 + w.w * 0.14);
+    lens += float2(-uv.y, uv.x) * flow * (0.10 - 0.15 * r);
+    lens.y += w.y * 0.035 * sin(4.0 * uv.x + u.time_sec * 0.48 + flow);
     float punch = impact(u, w);
     lens.x *= 1.0 - w.z * (0.17 * punch + 0.07 * hit) * (0.65 - uv.y);
     lens += w.x * punch * bend * min(0.078, r * 0.13);
     lens.y *= 1.0 - w.w * punch * 0.16;
     return lens;
+}
+
+// A roll lights a different path along each surface. Read older hits
+// farther along the path and shorten the delay as the snare density rises.
+// Tunnel and Jelly use local coordinates below. Laser has its own emitters.
+static inline float3 roll_light(uint scene, float3 p, float depth, float a, float draw,
+                                float3 base, float3 sheen, constant VjFrame &u) {
+    float along, stripe;
+    switch (scene) {
+        case 1u: // Climb the alternating planes of a crystal.
+            along = 0.5 - p.y * 0.21;
+            stripe = abs(p.x) + abs(p.y) + 0.22 * p.z;
+            break;
+        case 2u: // Advance one rung at a time into the lattice.
+            along = depth * 0.13;
+            stripe = (p.z + 1000.0) / 2.8;
+            break;
+        case 3u: // Wind inward along paired arms.
+            along = 1.0 - length(p.xy) * 0.42;
+            stripe = a * (6.0 / 6.2831853) + depth * 0.34 - u.time_sec;
+            break;
+        case 5u: // Light the pores on each side of the reef.
+            along = abs(p.x) * 0.43;
+            stripe = 0.5 * sin(p.y * 4.0 + p.x) + sin(p.z * 2.0 - p.x * 2.5);
+            break;
+        case 6u: // Wash down the folds of the silk.
+            along = 0.5 + p.y * 0.25;
+            stripe = 0.81 * p.x + 0.25 * sin(p.y * 3.0 + p.z);
+            break;
+        case 7u: // Relay along the vines between spore nodes.
+            along = depth * 0.08 + abs(p.y) * 0.17;
+            stripe = (p.z + 1000.0) / 3.2 + 0.12 * sin(p.x * 2.0);
+            break;
+        case 9u: // Send pulses back along each pair of rails.
+            along = 1.0 - depth * 0.12;
+            stripe = (p.z + 1000.0) / 1.6;
+            break;
+        case 10u: // Split at the midpoint of the twin waveforms.
+            along = abs(p.x) * 0.49;
+            stripe = (p.z + 1000.0) / 1.5;
+            break;
+        case 11u: // Pairs of opposed highlights orbit the dark core.
+            along = 0.5 + 0.5 * sin(2.0 * a - u.time_sec);
+            stripe = a * (14.0 / 6.2831853) + 0.14 * depth - u.time_sec;
+            break;
+        default: return float3(0.0);
+    }
+    float age = saturate(along) * (22.0 - 15.0 * draw);
+    float packet = saturate(1.6 * sample_pulse_ring(age, u));
+    float ridge = exp2(-12.0 * abs(fract(stripe) - 0.5));
+    return mix(base, sheen, 0.18 + 0.82 * packet) * (0.16 + 1.12 * packet) * (0.12 + 1.6 * ridge);
 }
 
 // The material is evaluated once, at the visible surface. Its fine details
@@ -702,10 +813,14 @@ static inline float3 light_surface(float3 p, float2 lens, float4 w, float depth,
     float wave = sample_pulse_ring(depth * 1.25, u);
     float a = polar_angle(p.xy);
     float phase = u.time_sec * 0.32;
-    float3 pigment = palette(depth * 0.065 + sin(a) * 0.22 + phase * 0.23 + wave * 0.11, u);
+    float material = voice(u.bands[4]) * (0.72 + 0.28 * sin(1.4 * depth + 3.0 * a - phase));
+    float edge = voice(u.bands[5]);
+    float shimmer = voice(u.bands[7]);
+    float3 pigment = palette(depth * 0.065 + sin(a) * 0.22 + phase * 0.23 + wave * 0.11 + 0.12 * material, u);
     float3 base = body_light(w);
     float3 rim = rim_light(w);
     float3 diffuse = base * (0.58 + 0.45 * pigment) + pigment * (0.070 - w.w * 0.045);
+    diffuse = mix(diffuse, pigment * 0.68 + base * 0.58, material * (0.46 - 0.24 * w.w));
     float3 sheen = mix(rim, pigment, 0.20 - w.w * 0.15);
     float3 color = float3(0.0);
     float lift = 0.14 + low * 0.86;
@@ -713,6 +828,9 @@ static inline float3 light_surface(float3 p, float2 lens, float4 w, float depth,
     float lit = 0.56 + 0.72 * wave;
     float gather = charge(u);
     float punch = impact(u, w);
+    float2 world = mix(float2(u.scene_a == 0u, u.scene_a == 4u),
+                       float2(u.scene_b == 0u, u.scene_b == 4u), u.scene_morph);
+    float tension = roll_tension(u);
 
     if (w.x > 0.0) {
         // Branch pairs grow off each stem. A travelling amber front catches their tips.
@@ -739,16 +857,20 @@ static inline float3 light_surface(float3 p, float2 lens, float4 w, float depth,
         // A pair of moving rig lights below the frame. Perspective opens on the drop.
         float height = 0.63 - lens.y + 0.11 * sin(phase * 2.0) + 0.08 * u.buildup;
         float angle = polar_angle(float2(max(0.025, height), abs(lens.x) - 0.36 - 0.12 * sin(phase)));
-        float fan = angle * (6.8 + 4.0 * gather - 2.45 * punch) + 0.31 * sin(phase * 1.9 + u.mid);
+        float fan = angle * (7.1 + 4.0 * gather - 2.45 * punch - 1.35 * voice(u.bands[1]))
+                  + 0.31 * sin(phase * 1.9 + voice(u.bands[3]));
         float beam = abs(fract(fan) - 0.5);
-        float cone = smoothstep(0.0, 0.42, height) * (1.0 - smoothstep(1.04, 1.48, abs(angle) + gather * 0.76));
+        float cone = smoothstep(0.0, 0.42, height)
+                   * (1.0 - smoothstep(1.04, 1.48, abs(angle) + gather * 0.76));
         float rise = 0.5 + 0.5 * sin(9.0 * height - u.time_sec * 3.6 + 0.18 * depth);
         float rays = cone * (exp2(-beam * 76.0) + 0.08 * exp2(-beam * 14.0))
                    * (0.06 + 0.22 * lift + high * 0.34 + 1.46 * punch + 0.48 * gather) * (0.20 + rise)
                    * (0.40 + 0.60 * smoothstep(1.5, 5.0, depth));
         float3 laser = mix(base, rim, 0.5 + 0.5 * sin(3.14159265 * fan));
+        float tips = exp2(-beam * 30.0 - abs(height - 0.74 - 0.30 * sin(floor(fan) * 2.3)) * 32.0);
         color += w.z * (diffuse * glow * lift * lit * (0.08 + 0.37 * rise)
-                      + sheen * wire * spec * (0.016 + 0.68 * (1.0 - rise)) + laser * rays * (1.0 + hit));
+                      + sheen * wire * spec * (0.016 + 0.68 * (1.0 - rise)) + laser * rays * (1.0 + hit + edge * 0.52)
+                      + mix(laser, float3(1.0), 0.45) * tips * u.high * 4.0);
     }
     if (w.w > 0.0) {
         float slab = abs(fract(p.z * 0.58 + 0.15 * hit + 0.35 * punch) - 0.5);
@@ -759,7 +881,105 @@ static inline float3 light_surface(float3 p, float2 lens, float4 w, float depth,
                       + sheen * slit * (wire + 0.42 * glow) * 1.8
                       + rim * punch * (wire + glow) * exp2(-35.0 * min(cut, slab)) * 3.2);
     }
+    // Bright seams ride the existing surface, never a full-screen flash.
+    // Sparse moving facets catch the hat while the snare picks out a broader rim.
+    float flute = sin(11.0 * a + 2.7 * depth - u.time_sec * 2.8);
+    float glint = smoothstep(0.70, 1.0, flute);
+    float filaments = smoothstep(0.36, 0.98, sin(33.0 * a + depth * 4.2 + phase * 11.0));
+    float rimMask = wire * (0.12 + 0.55 * glint) + glow * 0.085;
+    float3 enamel = mix(sheen, base, 0.19 * (1.0 - w.w));
+    color += enamel * rimMask * (0.64 * edge + 0.95 * u.snare);
+    color += mix(enamel, float3(1.0), 0.30) * wire * filaments
+           * (shimmer * (0.11 + 0.37 * glint) + u.high * glint * 1.12);
+
+    // The light follows the recorded pulse history. Shorter delays
+    // move each front faster as the roll grows. Keep the gaps between lit
+    // surfaces dark and leave the release, bloom and strobe paths alone.
+    if (tension * world.x > 0.0) {
+        float draw = tension * world.x;
+        // Spokes of light race from the vanishing point to the perimeter.
+        float r = length(lens);
+        float travel = 1.0 / (r + 0.13);
+        float lane = polar_angle(lens) * (28.0 / 6.2831853) + 0.56 * travel + phase;
+        float offset = fract(floor(lane) * (17.0 / 28.0));
+        float rail = abs(fract(lane) - 0.5);
+        float packet = fract(travel * 0.62 + 0.67 * u.cam_z + offset + 0.52 * u.time_sec);
+        float head = 1.45 * smoothstep(0.0, 0.085, packet) * exp2(-packet * 7.0);
+        float line = exp2(-rail * 36.0) + 0.17 * exp2(-rail * 8.0);
+        float chase = saturate(sample_pulse_ring(saturate(1.28 * r) * (21.0 - 13.0 * draw), u));
+        float trace = smoothstep(0.08, 0.33, r) * (0.14 + 0.85 * head + 0.46 * chase)
+                    * (1.0 - smoothstep(0.18, 0.50, rail));
+        color *= 1.0 - 0.36 * draw;
+        color += mix(base, sheen, 0.25 + 0.73 * offset) * draw * trace
+               * (line * 2.2 + (0.10 + 0.92 * head) * (glow + wire));
+    }
+    if (tension * world.y > 0.0) {
+        float draw = tension * world.y;
+        float3 cell = jelly_space(p, u, tension);
+        float cord = 1.0 - smoothstep(1.10, 1.52, length(cell.xz));
+        float tail = smoothstep(-0.18, 0.52, cell.y);
+        float age = saturate(0.76 - 0.25 * cell.y) * (24.0 - 15.0 * draw);
+        float chase = saturate(sample_pulse_ring(age, u) * 1.9);
+        // Positive time moves the luminous knots from the trailing ends
+        // up to the rim of the bell in the jelly's local coordinates.
+        float knot = smoothstep(0.32, 0.98, sin(cell.y * 6.4 + u.time_sec * 6.0 + u.cam_z * 2.4));
+        float light = knot * (0.16 + 0.76 * tail) + chase * 0.94;
+        float hem = exp2(-9.0 * abs(cell.y));
+        color *= 1.0 - 0.49 * draw * (1.0 - cord);
+        color += mix(base, sheen, 0.30 + 0.68 * saturate(light)) * draw * cord
+               * (glow + 0.82 * wire) * (0.10 + tail * (0.48 + light * 1.9) + hem * (0.6 + chase));
+    }
+    if (tension > 0.0) {
+        float3 path = roll_light(u.scene_a, p, depth, a, tension, base, sheen, u);
+        if (u.scene_morph > 0.0 && u.scene_a != u.scene_b) {
+            float3 next = roll_light(u.scene_b, p, depth, a, tension, base, sheen, u);
+            path = mix(path, next, u.scene_morph);
+        }
+        color += path * tension * (0.56 * glow + 0.96 * wire);
+    }
     return color;
+}
+
+// A ray intersects one curtain of light at the edge of the Laser stage.
+// Each emitter is anchored to a side truss at x = ±2.6. The beams travel
+// downstage to the next truss, leaving a clear opening between both sides.
+static inline float3 laser_chase(float3 ro, float3 ray, float4 w, constant VjFrame &u) {
+    float drive = roll_tension(u);
+    if (drive <= 0.0) return float3(0.0);
+    float side = ray.x < 0.0 ? -1.0 : 1.0;
+    float t = (2.6 - side * ro.x) / max(0.001, abs(ray.x));
+    float depth = t * ray.z;
+    if (depth <= 0.0 || depth >= 20.0) return float3(0.0);
+
+    // Use the same 4.4-unit period and phase as sdf_laser_stage. A pulse
+    // reaches the back first. Each faster subdivision shortens its flight.
+    float bay = (ro.z + depth - 1.0) / 4.4;
+    float fromRig = 1.0 - fract(bay);
+    float reach = saturate((18.0 - depth) * (1.0 / 15.0));
+    float delay = reach * (18.0 - 12.0 * drive);
+    float pulse = saturate(sample_pulse_ring(delay, u));
+    float falloff = smoothstep(1.0, 3.6, depth) * (1.0 - smoothstep(12.0, 20.0, depth));
+    float fade = smoothstep(0.0, 0.075, fromRig) * (1.0 - smoothstep(0.70, 1.0, fromRig));
+
+    // Add pairs of lines to a broad sweep, then close the spacing. Nearby
+    // emitters move out of phase so the front never turns into a single flash.
+    float yRig = ro.y + t * ray.y;
+    float phase = u.time_sec * 1.55 + side * 0.30;
+    float emitter = 0.42 * sin(phase + 1.4 * floor(bay));
+    float tilt = 0.98 * sin(1.8 * u.time_sec + 0.95 * floor(bay) + u.cam_z * 0.28);
+    float pitch = 0.010 + fromRig * (1.18 - 0.83 * drive);
+    float y = yRig - emitter - fromRig * tilt;
+    float lane = floor(y / pitch + 0.5);
+    float dist = abs(y - lane * pitch);
+    float count = 0.65 + drive * (0.9 + 4.4 * drive);
+    float layers = 1.0 - smoothstep(count - 0.85, count + 0.2, abs(lane));
+    float line = (exp2(-dist * 52.0) + 0.14 * exp2(-dist * 11.0))
+               * (1.0 - smoothstep(0.32, 0.50, dist / pitch));
+    float nearEmitter = 0.42 * sin(phase + 1.4 * (floor(bay + 0.5) - 1.0));
+    float head = exp2(-abs(yRig - nearEmitter) * 12.0 - abs(fract(bay + 0.5) - 0.5) * 26.0);
+    float3 tint = mix(body_light(w), rim_light(w), 0.5 + 0.46 * cos(3.14159 * lane));
+    float beam = line * layers * fade * (0.53 + 2.55 * pulse);
+    return (tint * beam + head * (0.45 + pulse * 2.7)) * drive * falloff;
 }
 
 fragment float4 raymarch_fs(
@@ -775,7 +995,7 @@ fragment float4 raymarch_fs(
     float punch = impact(u, w);
     float hit = min(1.55, (u.kick + 1.10 * punch) * gain);
     float bass = max(u.bass, dot(float2(u.bands[0], u.bands[1]), float2(0.65, 0.35)));
-    float treble = 0.54 * u.mid + 0.74 * u.high + 0.44 * u.snare;
+    float treble = 0.28 * u.mid + 0.38 * voice(u.bands[5]) + 0.20 * voice(u.bands[7]) + 0.15 * u.snare;
     float gate = audio_gate(u);
     if (gate <= 0.0 || u.blackout >= 0.999) return float4(0.0, 0.0, 0.0, 1.0);
 
@@ -785,15 +1005,17 @@ fragment float4 raymarch_fs(
     uv = rot2(u.cam_roll) * uv;
     float2 lens = shape_lens(uv, w, hit, u);
     float3 ro = float3(u.cam_x, u.cam_y, u.cam_z);
-    ro.z += punch * (0.38 + 0.16 * w.w - 0.17 * w.y) - 0.16 * gather;
+    ro.z += punch * (0.38 + 0.16 * w.w - 0.17 * w.y) - 0.16 * gather + 0.29 * voice(u.bands[0]);
     float3 rd = normalize(float3(lens, focal_length(u, w)));
     // Transform the ray once into the expanding world. Compensate step size
     // when compressed so narrow geometry still gets sampled.
-    float scale = 1.0 - 0.13 * gather + punch * (0.12 + 0.05 * w.x + 0.05 * w.z);
+    float scale = 1.0 - 0.13 * gather + punch * (0.12 + 0.05 * w.x + 0.05 * w.z) + 0.078 * voice(u.bands[1]);
     float3 ray = float3(rd.xy / scale, rd.z);
 
     // Accumulate density near tangencies. Evaluate the palette and pulse once
     // per pixel rather than twice per step, keeping room for simultaneous morphs.
+    Motion motion = {voice(u.bands[1]), voice(u.bands[2]), voice(u.bands[3]),
+                     voice(u.bands[5]), roll_tension(u)};
     float t = 0.34;
     float glow = 0.0;
     float wire = 0.0;
@@ -801,7 +1023,7 @@ fragment float4 raymarch_fs(
     float weight = 0.0;
     float transmission = 1.0;
     for (int i = 0; i < 48; i++) {
-        float d = abs(map_world(ro + ray * t, u)) * min(scale, 1.0);
+        float d = abs(map_world(ro + ray * t, u, motion)) * min(scale, 1.0);
         float nearFade = smoothstep(0.34, 1.10, t) * transmission;
         float density = saturate(1.0 - d * (4.8 - w.y * 1.65));
         density *= density * nearFade;
@@ -825,13 +1047,15 @@ fragment float4 raymarch_fs(
     glow = fog * glow * glow / (90.0 + glow * glow) * 2.25;
     wire = fog * wire * wire / (8.0 + wire * wire) * 3.1;
     float3 current = light_surface(ro + ray * depth, lens, w, depth, glow, wire, hit, low, high, u);
+    float laser = mix(float(u.scene_a == 8u), float(u.scene_b == 8u), u.scene_morph);
+    if (laser > 0.0) current += laser * laser_chase(ro, ray, w, u);
 
     // Keep the occulted disk dark while letting the foreground orbit pass.
     float eclipse = mix(float(u.scene_a == 11u), float(u.scene_b == 11u), u.scene_morph);
     if (eclipse > 0.0) {
         float3 center = float3(-ro.xy, 5.3 + 0.85 * sin(u.cam_z * 0.28) - (ro.z - u.cam_z));
         float3 axis = normalize(ray);
-        float radius = 1.15 + u.kick * 0.22 + u.bass * 0.14;
+        float radius = eclipse_radius(u, motion);
         float limb = length(cross(center, axis)) - radius;
         float foreground = 1.0 - smoothstep(0.0, 0.3, depth * length(ray) - dot(center, axis) + radius + 0.20);
         float disk = 1.0 - smoothstep(-0.11, 0.03, limb);
@@ -850,10 +1074,14 @@ fragment float4 raymarch_fs(
     float dt = clamp(u.dt_sec, 0.001, 0.05);
     float spin = (spiral ? 0.76 : 0.10) + 0.18 * u.mid + 0.22 * u.snare;
     float pull = (spiral ? 1.12 : 0.32) + hit * 0.85 - 2.5 * gather + 1.85 * punch;
+    float drive = roll_tension(u);
+    float tunnel = mix(float(u.scene_a == 0u), float(u.scene_b == 0u), u.scene_morph);
+    pull += tunnel * drive * drive * 6.8;
     float2 fb_uv = rot2(dt * spin) * ((in.uv - 0.5) * (1.0 - dt * pull)) + 0.5;
     current = finite_light(current);
     float3 prev = finite_light(prev_hdr.sample(lin, fb_uv).rgb);
     float hold = dot(w, float4(0.53, 0.89, 0.38, 0.13)) + (u.feedback - 0.55) * 0.16;
+    hold += tunnel * drive * 0.20;
     if (spiral) hold = mix(hold, 0.89, 0.58);
     hold *= 1.0 - punch * (0.74 - 0.33 * w.y);
     hold = pow(clamp(hold, 0.08, 0.93), 60.0 * dt);
@@ -916,12 +1144,14 @@ vertex ParticleOut particle_vs(
     float accent = u.particle_accent;
     float p_pump = 0.18 + pow(clamp(perc_drive * 0.95 + punch + 0.26 * gather, 0.0, 1.4), 1.35);
     // Reveal more seeds progressively without respawning or changing the particle budget.
-    float activity = 0.17 + 0.24 * u.intensity + 0.42 * accent + 0.29 * punch + 0.14 * gather;
+    float cluster = smoothstep(0.40, 1.0, sin(47.0 * seed + u.time_sec * 4.8 + 0.61 * z));
+    float sparks = voice(u.bands[6]) * cluster * float(role >= 5u);
+    float activity = 0.17 + 0.24 * u.intensity + 0.42 * accent + 0.29 * punch + 0.14 * gather + 0.38 * sparks;
     float visible = 1.0 - smoothstep(activity - 0.10, activity + 0.10, seed);
     // High/vocal particles stay pinpoint crisp; bass/kick particles swell big & dramatic
     float size_boost = (role <= 1u)
         ? (0.75 + u.kick * 0.95 + u.bass * 0.55)
-        : ((role <= 4u) ? (0.42 + u.snare * 0.50) : (0.32 + u.high * 0.55));
+        : ((role <= 4u) ? (0.42 + u.snare * 0.50) : (0.32 + u.high * 0.52 + sparks * 0.75));
     // Depth motion projects radially, with longer streaks on nearby particles.
     float dist = length(xy);
     out.axis = dist > 0.0001 ? xy / dist : float2(1.0, 0.0);
@@ -932,11 +1162,11 @@ vertex ParticleOut particle_vs(
     float spark = (role >= 5u) ? clamp(u.high * 0.50, 0.0, 0.55) : ((role >= 2u) ? clamp(u.snare * 0.40, 0.0, 0.45) : 0.0);
     float3 light = role <= 1u ? body_light(w) : rim_light(w);
     float3 tinted = mix(light, base_col, 0.40 - 0.22 * w.w);
-    out.color = mix(tinted, float3(1.0, 0.98, 0.95), spark) * (p_pump + accent)
+    out.color = mix(tinted, float3(1.0, 0.98, 0.95), spark) * (p_pump + accent + sparks)
               * (0.68 + punch * 0.74);
     float fade = smoothstep(0.0, 0.2, life) * (1.0 - smoothstep(0.7, 1.0, life))
                * (1.0 - smoothstep(11.0, 17.5, z)) * smoothstep(0.25, 0.8, z);
-    out.alpha = visible * fade * p_gate * (0.10 + 0.32 * perc_drive + 0.14 * band + 0.22 * accent + 0.18 * punch);
+    out.alpha = visible * fade * max(p_gate, sparks) * (0.10 + 0.32 * perc_drive + 0.14 * band + 0.22 * accent + 0.18 * punch + 0.32 * sparks);
     if (out.alpha <= 0.0 || u.blackout >= 0.999) out.position.w = -1.0;
     return out;
 }

@@ -249,6 +249,7 @@ pub struct PerpetualVj {
     pub drop_sources: u32 = 0u32
     pub drop_hold_sec: f32 = 0.0
     pub drop_beats: f32 = 0.0
+    pub drop_beat_sec: f32 = 0.0
     pub drop_charge: f32 = 0.0
     pub drop_request: f32 = 0.0
     pub drop_auto_prev: bool = false
@@ -570,6 +571,7 @@ priv fn cancel_charge(mut vj: PerpetualVj) {
     vj.drop_sources = 0u32
     vj.drop_hold_sec = 0.0
     vj.drop_beats = 0.0
+    vj.drop_beat_sec = 0.0
     vj.drop_charge = 0.0
 }
 
@@ -614,8 +616,10 @@ priv fn apply_drop_input(mut vj: PerpetualVj, inp: VjInput) {
 priv fn step_drop(mut vj: PerpetualVj, m: AudioMetrics, dt: f32) {
     let beat_sec = beat_duration_sec(m.bpm_x10, m.audio_source)
     if vj.drop_sources != 0u32 {
+        // Keep a single four-beat duration through tempo changes and breakdowns.
+        if vj.drop_beat_sec == 0.0 { vj.drop_beat_sec = beat_sec }
         vj.drop_hold_sec = clamp_f32(vj.drop_hold_sec + dt, 0.0, 5.0)
-        vj.drop_beats = clamp_f32(vj.drop_beats + dt / beat_sec, 0.0, 4.0)
+        vj.drop_beats = clamp_f32(vj.drop_beats + dt / vj.drop_beat_sec, 0.0, 4.0)
         // Compression is visible on press. Count the tap window in the four beats.
         let build = if vj.drop_hold_sec < DROP_TAP_SEC { 0.0 } else { vj.drop_beats * 0.25 }
         vj.drop_charge = 0.10 + 0.90 * smoothstep01(build)
@@ -1209,7 +1213,17 @@ pub fn PerpetualVj.step(
     if vj.steer_target_y == 0.0 && vj.steer_y > -0.002 && vj.steer_y < 0.002 { vj.steer_y = 0.0 }
 
     let energy_scale = vj.intensity
-    let forward_speed = (1.65 + (m.energy * 2.4 + m.kick * 3.2 + vj.drop_flash * 4.5 + m.buildup * 1.8) * mood_beat_resp)
+    // Both sides of a world morph follow one continuous roll envelope.
+    // The synth already supplies its own timed riser in this slot.
+    let morph = smoothstep01(vj.scene_morph)
+    let buildup = m.buildup
+    let travel = if m.audio_source == 2u32 { m.treble_lift } else {
+        clamp_f32(m.treble_lift + 0.85 * buildup, 0.0, 1.0)
+    }
+    // Let the camera lean into a reliable downbeat. Prediction only modulates
+    // travel, never presses, beat counters, geometry attacks or the drop clock.
+    let anticipation = m.prediction * std.f32.cos(TAU * (m.beat_phase + 0.09))
+    let forward_speed = (1.65 + (m.energy * 2.4 + m.kick * 3.2 + vj.drop_flash * 4.5 + travel * 1.8 + anticipation * 0.38) * mood_beat_resp)
         * mood_cam_speed
         * energy_scale
     vj.cam_z += dt * forward_speed
@@ -1249,7 +1263,7 @@ pub fn PerpetualVj.step(
     // RT adds bloom 1..2x and particle force up to 3.4
     vj.bloom_gain = clamp_f32(1.0 + vj.pad_rt, 1.0, 2.0)
 
-    let target_fb = clamp_f32(0.54 + m.buildup * 0.26 * mood_beat_resp + m.mid * 0.10 - vj.drop_flash * 0.20, 0.35, 0.82)
+    let target_fb = clamp_f32(0.54 + m.treble_lift * 0.26 * mood_beat_resp + m.mid * 0.10 - vj.drop_flash * 0.20, 0.35, 0.82)
     vj.feedback += (target_fb - vj.feedback) * clamp_f32(dt * 4.0, 0.0, 1.0)
 
     let target_ca = clamp_f32((0.08 + (m.kick * 0.65 + m.snare * 0.25 + vj.drop_flash * 0.90) * mood_beat_resp) * energy_scale, 0.0, 1.8)
@@ -1271,7 +1285,8 @@ pub fn PerpetualVj.step(
 
     // Sample composite percussion/energy pulse into rolling 32-slice history every ~32ms
     let cur_pulse = clamp_f32(
-        (m.kick * 0.65 + m.snare * 0.42 + m.high * 0.28 + m.bass * 0.38 + vj.drop_flash * 0.55) * mood_beat_resp,
+        (m.kick * 0.65 + m.snare * 0.42 + m.high * 0.28 + m.bass * 0.38 + vj.drop_flash * 0.55
+            + m.roll_hit * 0.86) * mood_beat_resp,
         0.0,
         1.35,
     )
@@ -1293,7 +1308,7 @@ pub fn PerpetualVj.step(
 
         scene_a: vj.scene_a
         scene_b: vj.scene_b
-        scene_morph: smoothstep01(vj.scene_morph)
+        scene_morph: morph
         symmetry: vj.symmetry
 
         palette_a: vj.palette_a
@@ -1309,7 +1324,7 @@ pub fn PerpetualVj.step(
         kick: m.kick
         snare: m.snare
         drop_flash: vj.drop_flash
-        buildup: m.buildup
+        buildup
 
         cam_z: vj.cam_z
         cam_roll: vj.cam_roll

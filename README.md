@@ -196,6 +196,8 @@ The panel also has buttons for most of these.
 
 ## Audio
 
+Blood Rave tracks the live beat and maps eight frequency bands to movement, surface detail and light. Snare and clap rolls build tension automatically. Press `H` to see the tempo. A dash means the tracker is still listening for a steady beat.
+
 At launch the app uses the first source that starts: **system audio tap**, then **default microphone input**, then the **128 BPM synth**. The panel shows which one is active.
 
 `M` cycles the mode:
@@ -254,6 +256,8 @@ For the five-minute 4K60 benchmark commands, see [`bloodrave/native/VALIDATION.m
 Build, tests and offscreen GPU renders were checked on an Apple M4. The physical Xbox pad, 98-inch HDR TV, a recorded clip's audio sync and M5 4K60 pacing are **not yet verified**. See the [validation log](bloodrave/native/VALIDATION.md).
 
 ## Releases
+
+[Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md)
 
 Blood Rave uses [Semantic Versioning](https://semver.org/) from 1.0.0 onward. The version in [package.blood](bloodrave/package.blood) is the application version. The Blood toolchain has its own version.
 
