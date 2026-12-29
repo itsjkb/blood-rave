@@ -147,7 +147,7 @@ static VjFrame music_frame(int pair, int stop, int step, bool isolate) {
 }
 
 static id<MTLBuffer> particles;
-static id<MTLRenderPipelineState> sparks, wakes, neutralScene, pressureScene;
+static id<MTLRenderPipelineState> sparks, wakes, scenes[VJ_SCENE_PIPELINES];
 static void draw(id<MTLCommandBuffer> commands, id<MTLRenderPipelineState> state,
                  id<MTLTexture> source, id<MTLTexture> dest, const VjFrame *frame, float headroom, bool drawParticles) {
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -155,7 +155,7 @@ static void draw(id<MTLCommandBuffer> commands, id<MTLRenderPipelineState> state
     pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> enc = [commands renderCommandEncoderWithDescriptor:pass];
-    if (state == neutralScene && vj_pressure_active(frame)) state = pressureScene;
+    if (state == scenes[0]) state = scenes[vj_scene_index(frame)];
     [enc setRenderPipelineState:state];
     [enc setFragmentBytes:frame length:sizeof(*frame) atIndex:0];
     if (headroom > 0) [enc setFragmentBytes:&headroom length:sizeof(headroom) atIndex:1];
@@ -372,6 +372,63 @@ static float broad_change(const uint8_t reference[pixels][4]) {
     return change/(3.f*pixels);
 }
 
+// Render the same drop through both the active and the common scene paths,
+// with no particles, fixed camera, identical light, a fresh history and RT
+// held. The common path has every global drop effect but no local stroke.
+// A missing hinge or a particle-only change must fail even at low energy.
+static bool check_strokes(id<MTLCommandQueue> queue, id<MTLRenderPipelineState> capture,
+                          id<MTLTexture> __strong history[2], id<MTLTexture> recording) {
+    _Static_assert(sizeof(VjFrame) == 416, "Unexpected stage layout");
+    MTLRegion region = MTLRegionMake2D(0, 0, width, height);
+    memset(linearRGB, 0, sizeof(linearRGB));
+    [history[0] replaceRegion:region mipmapLevel:0 withBytes:linearRGB bytesPerRow:width*8];
+    float least[4] = {255,255,255,255}, worst = 0;
+    bool visited[VJ_SCENE_PIPELINES] = {0};
+    for (int b = 0; b < 12; b++) {
+        for (int event = 0; event < 4; event++) @autoreleasepool {
+            VjFrame u = music_frame(4*b + b%4, 0, 8, false);
+            visited[vj_scene_index(&u)] = true;
+            u.bloom_gain = 1.8f;
+            visited[vj_scene_index(&u)] = true;
+            if (event == 0) u.fx_flags = 255u << 24;
+            else {
+                u.drop_flash = event == 1 ? 1 : event == 2 ? 1.6f : .65f;
+                u.drop_age = event == 1 ? 0 : event == 2 ? .10f : .50f;
+                u.drop_scale = 1;
+            }
+            // Compare against the generic pipeline, then the solo pose,
+            // then every incoming endpoint at the very same pose.
+            for (int a = -2; a < (event == 2 ? 12 : 0); a++) {
+                u.scene_a = a < 0 ? b : a;
+                u.scene_morph = a < 0 ? 0 : 1;
+                unsigned idx = vj_scene_index(&u);
+                if (idx >= VJ_SCENE_PIPELINES || idx < 2) return false;
+                visited[idx] = true;
+                id<MTLCommandBuffer> cb = [queue commandBuffer];
+                draw(cb, a == -2 ? scenes[1] : scenes[0], history[0], history[1], &u, 0, false);
+                draw(cb, capture, history[1], recording, &u, 0, false);
+                [cb commit];
+                [cb waitUntilCompleted];
+                if (cb.status != MTLCommandBufferStatusCompleted ||
+                    !check_linear(history[1], false, 65504)) return false;
+                [recording getBytes:clip bytesPerRow:width*4 fromRegion:region mipmapLevel:0];
+                if (a == -1) least[event] = fminf(least[event], broad_change(resting));
+                if (a < 0) memcpy(resting, clip, sizeof(clip));
+                else worst = fmaxf(worst, pixel_change(resting));
+            }
+            u.bloom_gain = 1;
+            u.scene_a = u.scene_b;
+            visited[vj_scene_index(&u)] = true;
+        }
+    }
+    for (int i = 0; i < VJ_SCENE_PIPELINES; i++) if (!visited[i]) return false;
+    printf("12 local strokes at 0.40x. Minimum block changes /255 for hold, tap, peak, echo "
+           "%.4f %.4f %.4f %.4f. Worst incoming endpoint difference %.4f\n",
+           least[0], least[1], least[2], least[3], worst);
+    return least[0] > .1f && least[1] > .1f && least[2] > .1f && least[3] > .005f && worst < .5f;
+}
+
+
 int main(void) {
     @autoreleasepool {
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
@@ -382,9 +439,9 @@ int main(void) {
         id<MTLLibrary> library = [device newLibraryWithSource:source options:[MTLCompileOptions new] error:&error];
         if (!library) { NSLog(@"Shader compilation failed: %@", error); return 2; }
         id<MTLCommandQueue> queue = [device newCommandQueue];
-        neutralScene = pipeline(library, @"raymarch_fs", MTLPixelFormatRGBA16Float);
-        pressureScene = pipeline(library, @"pressure_fs", MTLPixelFormatRGBA16Float);
-        id<MTLRenderPipelineState> scene = neutralScene;
+        for (int i = 0; i < VJ_SCENE_PIPELINES; ++i)
+            scenes[i] = pipeline(library, @(vj_scene_names[i]), MTLPixelFormatRGBA16Float);
+        id<MTLRenderPipelineState> scene = scenes[0];
         id<MTLRenderPipelineState> screen = pipeline(library, @"composite_fs", MTLPixelFormatRGBA16Float);
         id<MTLRenderPipelineState> capture = pipeline(library, @"record_fs", MTLPixelFormatBGRA8Unorm);
         id<MTLTexture> history[2] = {target(device, MTLPixelFormatRGBA16Float), target(device, MTLPixelFormatRGBA16Float)};
@@ -720,6 +777,10 @@ int main(void) {
         }
         printf("%d pressure frames in %d settings. Finite HDR, exact full LT, manual blackout, live silence and pressure tail switches.\n",
                checked,cases*stops);
+        if (!check_strokes(queue, capture, history, recording)) {
+            fprintf(stderr, "Local drop or transition endpoint failed\n");
+            return 1;
+        }
         if (!flow_test(queue, update, scene, history)) {
             fprintf(stderr, "X flow continuity or sustained feedback failed\n");
             return 1;

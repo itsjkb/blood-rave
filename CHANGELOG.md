@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.4.0] — 2026-12-29
+
+### World-specific drops
+
+- Each of the twelve worlds responds differently to a tap or charged release. Tunnel ribs spring apart, Jelly’s bell propels it forward and Laser’s banks pivot open.
+- Change worlds during a charge or drop to see both worlds respond to the same gesture. Controls, charge timing and Assist stay the same.
+- Fewer sparks cross the center at impact so the motion stays visible. Eclipse keeps its dark core and lights the rim.
+- The first launch can take longer while Metal prepares the new shaders. Later launches can reuse the cached shaders.
+
 ## [2.3.0] — 2026-12-29
 
 ### Expressive Performance
@@ -78,6 +87,7 @@ Use D-pad left/right for worlds and up/down for moods. See the [controller guide
 - Kept quiet music visible and improved recovery from stalled audio and controller reconnections.
 - Smoothed camera recentering and rapid world changes. Kept pending audio and video frames through recording shutdown.
 
+[2.4.0]: https://github.com/itsjkb/blood-rave/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/itsjkb/blood-rave/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/itsjkb/blood-rave/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/itsjkb/blood-rave/compare/v2.0.0...v2.1.0

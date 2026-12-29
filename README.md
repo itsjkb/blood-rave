@@ -118,6 +118,8 @@ Stops: **0.40 · 0.55 · 0.70 · 0.85 · 1.00 · 1.20 · 1.45 · 1.80 · 2.20×*
 
 Tap **A**, **Space** or the stage. With a steady pulse, releasing on a beat pushes the camera forward. Try halfway between beats for a sideways sweep. When the tempo is unclear, the drop follows your release freely. Every hit starts immediately.
 
+Try the same four-beat hold in different worlds. In **Lattice** (`3`) the bend travels down the grid. In **Coral** (`6`) the pores open from bottom to top. In **Flux** (`=`) two crests cross and roll back. Change worlds mid-hold to see both shapes move on one release. The [motion guide](DESIGN.md#what-moves-on-a) covers all twelve.
+
 Try eight quick taps, then give the next hit some room. One tap per beat stays strong. Rapid taps gradually get smaller, and four beats of space bring the full impact back. You can spend that time holding a charge. With no tempo, a full charge takes two seconds.
 
 | Gesture | Try it |

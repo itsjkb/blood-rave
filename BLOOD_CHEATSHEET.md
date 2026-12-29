@@ -165,6 +165,8 @@ Full tables, setup and troubleshooting: [`README.md`](README.md).
 
 Energy stops: `0.40 0.55 0.70 0.85 1.00 1.20 1.45 1.80 2.20`. Hold View or Menu first. A shortcut still works after its card opens at 450 ms. Release Menu before navigating settings with up/down and A. Tap Menu to close. Settings includes Invert once, the optional diamond and vibration. X modifier and both L3 chords are retired.
 
+A, Space and a stage click share the same drop. Try the same hold in Tunnel (`1`), Jelly (`5`) and Laser (`9`) to open the ribs, propel the bell and fan the beams. The [twelve-world guide](DESIGN.md#what-moves-on-a) lists each movement and what follows it.
+
 Release on a steady beat for a forward hit, halfway for a sweep. One hit per beat stays strong. Leave four beats or hold a full charge after rapid taps. Squeeze LT past halfway during the hold and ease it open on release for Reveal. Hold RT through release for Overdrive. Tap Y during a charge for a temporary Color Burst (keyboard A during a Space or pointer hold). Use View + up/down or P to keep a palette change. The three gestures can overlap.
 
 In practice, choose D-pad up or M when the synth is offered. Return plays the trigger demos on keyboard. At the end, A or Return accepts Guided and right plays freely. The H panel also offers Learn and the assist selector.
