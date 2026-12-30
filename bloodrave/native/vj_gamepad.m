@@ -52,6 +52,10 @@ static void button_change(uint32_t bit, BOOL down) {
         b = &edges.batch[edges.count++];
         *b = (ButtonEdges){};
     }
+    if (down && (bit & (VJ_BTN_LB | VJ_BTN_RB))) {
+        b->modifiers |= bit << 16;
+        if (edges.held & VJ_BTN_VIEW) b->modifiers |= bit;
+    }
     if (down && (bit & 0x0f00u)) {
         b->modifiers |= bit << 8;
         if (edges.held & VJ_BTN_VIEW) b->modifiers |= bit;

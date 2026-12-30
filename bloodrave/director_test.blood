@@ -1,0 +1,385 @@
+namespace bloodrave
+
+test "Menu long hold over A preserves FX when Menu releases first" {
+    let v = PerpetualVj.new()
+    rehearsal(mut v, VjInput { connected: 1u32 }, 0.0)
+    v.fx_mirror = 1u32
+    let both = BTN_A | BTN_MENU
+    rehearsal(mut v, VjInput { connected: 1u32, pressed: BTN_A, held: BTN_A }, 0.0)
+    rehearsal(mut v, VjInput { connected: 1u32, pressed: BTN_MENU, held: both }, 0.0)
+    for _n in 0..90u64 { rehearsal(mut v, VjInput { connected: 1u32, held: both }, 0.0) }
+    rehearsal(mut v, VjInput { connected: 1u32, released: BTN_MENU, held: BTN_A }, 0.0)
+    assert v.fx_mirror == 1u32
+}
+
+test "Menu long hold over A keeps settings closed when A releases first" {
+    let v = PerpetualVj.new()
+    rehearsal(mut v, VjInput { connected: 1u32 }, 0.0)
+    let both = BTN_A | BTN_MENU
+    rehearsal(mut v, VjInput { connected: 1u32, pressed: BTN_A, held: BTN_A }, 0.0)
+    rehearsal(mut v, VjInput { connected: 1u32, pressed: BTN_MENU, held: both }, 0.0)
+    for _n in 0..90u64 { rehearsal(mut v, VjInput { connected: 1u32, held: both }, 0.0) }
+    rehearsal(mut v, VjInput { connected: 1u32, released: BTN_A, held: BTN_MENU }, 0.0)
+    rehearsal(mut v, VjInput { connected: 1u32, held: BTN_MENU }, 0.0)
+    assert v.touch.panel == 0u32
+}
+
+test "View long hold over X stays manual when View releases first" {
+    let v = PerpetualVj.new()
+    rehearsal(mut v, VjInput { connected: 1u32, scene_key: 3i32 }, 0.0)
+    let both = BTN_X | BTN_VIEW
+    rehearsal(mut v, VjInput { connected: 1u32, pressed: BTN_X, held: BTN_X }, 0.0)
+    rehearsal(mut v, VjInput { connected: 1u32, pressed: BTN_VIEW, held: both }, 0.0)
+    for _n in 0..90u64 { rehearsal(mut v, VjInput { connected: 1u32, held: both }, 0.0) }
+    rehearsal(mut v, VjInput { connected: 1u32, released: BTN_VIEW, held: BTN_X }, 0.0)
+    assert !v.auto_vj
+}
+
+test "director late D-pad still works during a long center and face hold" {
+    for i in 0..8u64 {
+        let v = PerpetualVj.new()
+        let face = 1u32 << (i.to_u32() % 4u32)
+        let center = if i < 4u64 { BTN_VIEW } else { BTN_MENU }
+        let both = face | center
+        v.fx_edge = 1u32
+        v.auto_vj = false
+        rehearsal(mut v, VjInput { connected: 1u32 }, 0.0)
+        rehearsal(mut v, VjInput { connected: 1u32, held: both, pressed: both }, 0.0)
+        for _n in 0..28u64 { rehearsal(mut v, VjInput { connected: 1u32, held: both }, 0.0) }
+        assert v.touch.panel == 0u32 && v.touch.consumed
+        rehearsal(mut v, VjInput { connected: 1u32, held: both, pressed: BTN_UP, released: BTN_UP }, 0.0)
+        rehearsal(mut v, VjInput { connected: 1u32, released: both }, 0.0)
+        assert v.fx_edge == 1u32 && !v.auto_vj && v.mood_target == 0u32
+        assert (current_palette_target(v) == 1u32) == (center == BTN_VIEW)
+        assert (v.fx_tile == 1u32) == (center == BTN_MENU)
+    }
+}
+
+priv fn director_pulse() -> AudioMetrics {
+    AudioMetrics { audio_source: 0u32, bpm_x10: 1200u32, beat_trigger: true,
+        prediction: 1.0, kick: 0.8, bass: 0.68, mid: 0.3, energy: 0.5, input_level: 0.65 }
+}
+
+priv fn director_bed() -> AudioMetrics {
+    AudioMetrics { audio_source: 0u32, bpm_x10: 1200u32,
+        prediction: 1.0, mid: 0.3, energy: 0.28, input_level: 0.4 }
+}
+
+priv fn hear_bar(mut v: PerpetualVj, rate: u64) {
+    for n in 0..(2u64 * rate) {
+        let m = if n % (rate / 2u64) == 0u64 { director_pulse() } else { director_bed() }
+        let _ = v.step(m, [0.0; 8], 1.0 / rate.to_f32(), 1920u32, 1080u32, rate.to_f32())
+    }
+}
+
+test "director skips one missing kick and requires a musical break for an unlocked return" {
+    for hz in [30u64, 60u64, 120u64] {
+        let v = PerpetualVj.new()
+        let dt = 1.0 / hz.to_f32()
+        hear_bar(mut v, hz)
+        for _n in 0..(hz / 2u64) {
+            let _ = v.step(director_bed(), [0.0; 8], dt, 1920u32, 1080u32, hz.to_f32())
+        }
+        let kick = director_pulse()
+        kick.drop_trigger = true
+        let _ = v.step(kick, [0.0; 8], dt, 1920u32, 1080u32, hz.to_f32())
+        assert v.drop_flash == 0.0
+        for _n in 0..(hz * 2u64) {
+            let _ = v.step(director_bed(), [0.0; 8], dt, 1920u32, 1080u32, hz.to_f32())
+        }
+        assert v.director.confidence == 0.0 && v.director.section == BREAK
+        assert v.director.pace < 0.70 && !v.scene_morphing
+        let roll = director_bed()
+        roll.buildup = 0.90
+        roll.prediction = 0.0
+        roll.bpm_x10 = 0u32
+        for _n in 0..hz {
+            let _ = v.step(roll, [0.0; 8], dt, 1920u32, 1080u32, hz.to_f32())
+        }
+        assert v.director.section == ROLL && v.drop_flash == 0.0
+        kick.bpm_x10 = 0u32
+        kick.prediction = 0.0
+        kick.drop_trigger = false
+        let _ = v.step(kick, [0.0; 8], dt, 1920u32, 1080u32, hz.to_f32())
+        assert v.director.landed && v.drop_flash == 1.0 && v.director.confidence == 0.0
+        let _ = v.step(kick, [0.0; 8], dt, 1920u32, 1080u32, hz.to_f32())
+        assert !v.director.landed && v.drop_flash < 1.0
+        assert !v.scene_morphing && !v.palette_morphing
+    }
+}
+
+test "director spends no hit on a roll that fades into silence or changes source" {
+    let v = PerpetualVj.new()
+    hear_bar(mut v, 60u64)
+    let m = director_bed()
+    m.buildup = 0.95
+    let _ = step_n(mut v, m, 120u64)
+    assert v.director.section == ROLL && v.drop_flash == 0.0
+    let _ = step_n(mut v, AudioMetrics { audio_source: 0u32, bpm_x10: 0u32 }, 90u64)
+    assert v.director.section == QUIET && v.director.confidence == 0.0
+    assert v.drop_flash == 0.0 && v.director.pace < 0.70
+    let _ = step_n(mut v, director_pulse(), 1u64)
+    assert !v.director.landed
+    hear_bar(mut v, 60u64)
+    let _ = step_n(mut v, m, 120u64)
+    let next = director_pulse()
+    next.audio_source = 1u32
+    let _ = step_n(mut v, next, 1u64)
+    assert !v.director.landed && v.drop_flash == 0.0
+    let _ = step_n(mut v, AudioMetrics { audio_source: 3u32 }, 30u64)
+    assert v.director.section == QUIET && !v.scene_morphing && !v.palette_morphing
+    let _ = step_n(mut v, AudioMetrics { drop_trigger: true }, 1u64)
+    assert v.drop_flash == 1.0
+}
+
+test "director palette change protects a phrase and world cuts never queue behind blackout" {
+    let a = AudioAnalyzer.new()
+    let v = PerpetualVj.new()
+    v.director.source = 0u32
+    v.director.gap = 0.49
+    v.director.phrase = 15u32
+    v.palette_beats = 80u64
+    v.apply_input(VjInput { palette_next: 1u32 }, mut a)
+    let _ = step_n(mut v, director_pulse(), 1u64)
+    assert current_palette_target(v) == 1u32 && v.palette_beats == 1u64
+    let _ = step_n(mut v, director_bed(), 29u64)
+    assert !v.palette_morphing
+    for _i in 0..4u64 { hear_bar(mut v, 60u64) }
+    assert v.palette_morphing && current_palette_target(v) != 1u32
+    v.blackout_target = true
+    for _i in 0..4u64 { hear_bar(mut v, 60u64) }
+    assert !v.scene_morphing && !v.has_scene_pending && v.scene_a == 0u32
+    v.blackout_target = false
+    hear_bar(mut v, 60u64)
+    assert !v.scene_morphing
+    for _i in 0..3u64 { hear_bar(mut v, 60u64) }
+    assert v.scene_morphing && !v.palette_morphing
+    v.apply_input(VjInput { scene_key: 1i32 }, mut a)
+    let _ = step_n(mut v, director_bed(), 240u64)
+    assert v.scene_a == 0u32 && !v.scene_morphing && !v.has_scene_pending && !v.auto_vj
+}
+
+test "director a held charge crosses a cut and one beat View handoff and releases once" {
+    for hz in [30u64, 60u64, 120u64] {
+        let v = PerpetualVj.new()
+        let dt = 1.0 / hz.to_f32()
+        v.fx_tile = 2u32
+        v.color_spread = 3u32
+        v.intensity_target = 1.45
+        let _ = play_frame(mut v, VjInput { connected: 1u32 }, director_bed(), dt)
+        hear_bar(mut v, hz)
+        for n in 0..(hz * 3u64) {
+            let p = VjInput { connected: 1u32, held: BTN_A, dt_sec: dt }
+            if n == 0u64 { p.pressed = BTN_A }
+            if n == hz / 2u64 { p.pressed = BTN_RIGHT
+                p.released = BTN_RIGHT }
+            if n == hz { p.pressed = BTN_VIEW
+                p.released = BTN_VIEW }
+            let m = if n == 2u64 * hz { director_pulse() } else { director_bed() }
+            let _ = play_frame(mut v, p, m, dt)
+            if n >= hz / 2u64 && n < hz { assert !v.auto_vj }
+            if n == hz { assert v.auto_vj && v.auto_blend < 0.02 }
+            if n >= hz + hz / 2u64 { assert v.auto_blend > 0.999 }
+            if n == 2u64 * hz { assert v.director.landed }
+            assert v.drop_flash == 0.0 && v.drop_sources != 0u32
+        }
+        let f = play_frame(mut v, VjInput { connected: 1u32, released: BTN_A }, director_pulse(), dt)
+        assert f.drop_flash == 1.6 && current_scene_target(v) == 1u32
+        assert v.fx_tile == 2u32 && v.color_spread == 3u32 && v.intensity_target == 1.45
+        let _ = play_frame(mut v, VjInput { connected: 1u32 }, director_pulse(), dt)
+        assert v.drop_flash < 1.6 && !v.manual_hit
+    }
+}
+
+test "director observes a real low-end onset through the live analyzer after a melodic break" {
+    let a = AudioAnalyzer { mode: .LiveOnly }
+    let v = PerpetualVj.new()
+    let drops = 0u32
+    for i in 0..660u64 {
+        let raw = music_pulse(i, 120u64)
+        if i >= 360u64 && i < 540u64 {
+            raw.bands[0] = 0.0
+            raw.bands[1] = 0.0
+        }
+        raw.bands[3] = 0.42
+        raw.rms = 0.03
+        let m = a.step(raw, MUSIC_DT)
+        let f = v.step(m, a.bands, MUSIC_DT, 1920u32, 1080u32, 60.0)
+        assert f.audio_source == 0u32
+        if i == 330u64 { assert v.director.confidence > 0.5 }
+        if i == 539u64 {
+            assert v.director.confidence == 0.0 && v.director.section == BREAK
+            assert v.director.pace < 0.70
+        }
+        if f.drop_flash > 0.0 && v.drop_age == 0.0 {
+            drops += 1u32
+            assert i == 540u64
+        }
+        assert !v.scene_morphing
+    }
+    assert drops == 1u32
+}
+
+test "director short mute keeps a return armed through exactly two beats" {
+    for hz in [30u64, 60u64, 120u64] {
+        let dt = 1.0 / hz.to_f32()
+        for ticks in [0u64, hz/10u64, hz/5u64, 3u64*hz/10u64, 4u64*hz/10u64, hz/2u64, hz, hz+1u64, 2u64*hz] {
+            let d = Director { source: 0u32, foundation: 4u32, bed: 1.8, gap: 4.0, roll: 0.85 }
+            let silence = AudioMetrics { audio_source: 0u32, bpm_x10: 0u32 }
+            for _i in 0..ticks {
+                listen_section(mut d, silence, dt)
+                assert !d.landed && !d.counted
+            }
+            let k = director_pulse()
+            k.drop_trigger = true
+            listen_section(mut d, k, dt)
+            assert d.landed == (ticks <= hz)
+            listen_section(mut d, director_bed(), dt)
+            assert !d.landed
+        }
+    }
+}
+
+priv fn unlocked_set(hz: u64, bpm: u32) {
+    let dt = 1.0 / hz.to_f32()
+    let v = PerpetualVj.new()
+    let changes = 0u32
+    let colors = 0u32
+    for i in 0..(hz*60u64) {
+        let pulse = i % (hz / 2u64) == 0u64
+        let m = if pulse { director_pulse() } else { director_bed() }
+        m.prediction = if bpm == 0u32 { 0.0 } else { 0.45 }
+        m.bpm_x10 = bpm
+        direct_set(mut v, m, dt)
+        if v.scene_morphing {
+            assert pulse && i >= 24u64*hz
+            changes += 1u32
+            v.scene_a = v.scene_b
+            v.scene_morphing = false
+        }
+        if v.palette_morphing {
+            assert pulse && i >= 12u64*hz
+            colors += 1u32
+            v.palette_a = v.palette_b
+            v.palette_morphing = false
+        }
+    }
+    assert colors == 2u32 && changes == 2u32
+    for _n in 0..(hz*14u64) {
+        direct_set(mut v, director_bed(), dt)
+        assert !v.scene_morphing && !v.palette_morphing
+    }
+}
+
+test "director sparse fallback at low confidence advances only on observed hits" {
+    unlocked_set(30u64, 1200u32)
+    unlocked_set(60u64, 1200u32)
+    unlocked_set(120u64, 1200u32)
+}
+
+test "director sparse fallback without a tempo waits through a beatless bed" {
+    unlocked_set(30u64, 0u32)
+    unlocked_set(60u64, 0u32)
+    unlocked_set(120u64, 0u32)
+}
+
+test "director travel and local motion share pacing while energy and wall time stay independent" {
+    for hz in [30u64, 60u64, 120u64] {
+        let dt = 1.0 / hz.to_f32()
+        let v = PerpetualVj.new()
+        v.director = Director { source: 0u32, foundation: 4u32, gap: 4.0, bed: 1.0, pace: 0.60 }
+        for _n in 0..hz {
+            let f = v.step(director_bed(), [0.0; 8], dt, 1920u32, 1080u32, hz.to_f32())
+            assert f.intensity == 1.0 && f.bpm_x10 == 1200u32
+        }
+        assert approx(v.trigger.motion_time, 0.60, 0.0001) && approx(v.time_sec, 1.0, 0.0001)
+        v.auto_vj = false
+        for _n in 0..hz {
+            let _ = v.step(director_bed(), [0.0; 8], dt, 1920u32, 1080u32, hz.to_f32())
+        }
+        assert v.auto_rate() == 1.0 && approx(v.trigger.motion_time, 1.60, 0.0001)
+    }
+}
+
+test "director live analyzer learns syncopated rests before treating a longer break as a return" {
+    let a = AudioAnalyzer { mode: .LiveOnly }
+    let d = Director {}
+    // 90 BPM at 30 Hz. Kicks on sixteenths 0, 7 and 10, then a real break.
+    for n in 0..561u64 {
+        let step = n % 80u64
+        let play = n < 480u64 && (step < 2u64 || (step >= 35u64 && step < 37u64)
+            || (step >= 50u64 && step < 52u64))
+        let low: f32 = if play || n == 560u64 { 1.0 } else { 0.15 }
+        let raw = VjAudioFrame { bands: [low,low,0.45,0.40,0.35,0.3,0.2,0.2],
+            rms: 0.2, peak: 0.6, live_active: 1u32, backend_kind: 1u32 }
+        let m = a.step(raw, 1.0 / 30.0)
+        listen_section(mut d, m, 1.0 / 30.0)
+        assert d.landed == (n == 560u64)
+    }
+}
+
+test "director preserves the phrase between four-beat kicks even as prediction decays" {
+    let d = Director {}
+    // The second onset establishes the two-second spacing.
+    for n in 0..961u64 {
+        let m = if n % 60u64 == 0u64 { director_pulse() } else { director_bed() }
+        listen_section(mut d, m, 1.0 / 30.0)
+        assert !d.landed
+        if n >= 60u64 && n % 60u64 == 0u64 {
+            assert approx(d.span, 2.0, 0.001)
+            assert d.counted && d.phrase == ((n / 60u64) % 16u64).to_u32()
+        }
+    }
+}
+
+test "director fallback timer survives a wavering confidence edge" {
+    let v = PerpetualVj.new()
+    for n in 0..361u64 {
+        let m = if n % 15u64 == 0u64 { director_pulse() } else { director_bed() }
+        m.prediction = if (n / 90u64) % 2u64 == 0u64 { 0.45 } else { 0.55 }
+        direct_set(mut v, m, 1.0 / 30.0)
+        assert v.palette_morphing == (n == 360u64)
+    }
+}
+
+test "director very sparse kicks can change selection without repeatedly arming a return" {
+    for spacing in [2.491667f32, 2.500004, 2.508333, 3.0, 6.0] {
+        let v = PerpetualVj.new()
+        let beat = director_pulse()
+        beat.prediction = 0.0
+        let dt = 1.0 / 120.0
+        for i in 0..48u64 {
+            // Fast-forward just the bed between attacks. Each time a phrase
+            // is due, let the automatic selection act on the real attack.
+            v.director.gap = spacing - dt
+            v.director.bed = 1.0
+            v.director.loose_sec = if i % 16u64 == 15u64 { 12.0 } else { 0.0 }
+            v.director.counted_age = spacing
+            direct_set(mut v, beat, dt)
+            assert !v.director.landed
+            assert v.palette_morphing == (i == 15u64 || i == 31u64)
+            assert v.scene_morphing == (i == 47u64)
+            v.palette_morphing = false
+            v.palette_a = v.palette_b
+        }
+    }
+}
+
+test "director a soft kick in the break keeps the real return available" {
+    let a = AudioAnalyzer { mode: .LiveOnly }
+    let d = Director {}
+    let soft_seen = false
+    // Four bars of steady 120 BPM, four bars without the main kick.
+    // A weak low-end hit halfway through still reaches the onset detector.
+    for n in 0..481u64 {
+        let strong = (n < 240u64 && n % 15u64 < 2u64) || n == 480u64
+        let low: f32 = if strong { 1.0 } else if n == 360u64 || n == 361u64 { 0.30 } else { 0.15 }
+        let raw = VjAudioFrame { bands: [low,low,0.45,0.40,0.35,0.3,0.2,0.2],
+            rms: 0.2, peak: 0.6, live_active: 1u32, backend_kind: 1u32 }
+        let m = a.step(raw, 1.0 / 30.0)
+        listen_section(mut d, m, 1.0 / 30.0)
+        if n == 360u64 && m.beat_trigger && d.gap == 0.0 { soft_seen = true }
+        assert d.landed == (n == 480u64)
+    }
+    assert soft_seen
+}

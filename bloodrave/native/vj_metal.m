@@ -340,6 +340,7 @@ static struct {
     NSVisualEffectView *hudBar;
     VjGuidanceView *guidance;
     VjButtonView *buttons;
+    VjControlView *control;
     NSUserDefaults *preferences;
     NSButton *assistBtn;
     BOOL invited;
@@ -1139,7 +1140,6 @@ static void update_hud_text(const VjFrame *u) {
         g_vj.audioLabel.stringValue = [NSString stringWithFormat:@"\u25CF %@  %@", why, meter];
     }
 
-    static const char *kMoodNames[5] = { "JUNGLE", "BEACH", "LOUNGE", "CLUB", "WAREHOUSE" };
     uint32_t topMood = 0u;
     uint32_t secMood = 0u;
     float topW = -1.0f;
@@ -1169,18 +1169,6 @@ static void update_hud_text(const VjFrame *u) {
                                             kMoodNames[topMood], energyMul];
     }
 
-    static const char *kScenes[VJ_WORLD_COUNT] = {
-        "1 TUNNEL", "2 FRACTAL", "3 LATTICE", "4 VORTEX",
-        "5 JELLY", "6 CORAL", "7 NEBULA", "8 MYCELIA",
-        "9 LASER", "10 CIRCUIT", "11 FLUX", "12 ECLIPSE",
-        "13 NEON CORRIDOR", "14 NEON GRID", "15 NEON ORBITAL CAVE", "16 NEON TUNNEL", "17 DISCO BALL",
-        "18 SUSPENSION", "19 FERROTIDE", "20 PENDULUM", "21 STEPWELL", "22 GROOVE", "23 FREEFALL"
-    };
-    static const char *kPalettes[8] = {
-        "BLOOD NEON", "CYBER ACID", "ULTRAVIOLET", "SOLAR MELT",
-        "DEEP ABYSS", "BIOLUME", "MYCELIA", "SAKURA"
-    };
-    static const char *kColorNames[4] = { "1-TONE", "2-TONE", "3-TONE", "RAINBOW" };
     uint32_t sa = (u->scene_morph > 0.01f && u->scene_b < VJ_WORLD_COUNT) ? u->scene_b : (u->scene_a < VJ_WORLD_COUNT ? u->scene_a : 0u);
     uint32_t pa = (u->palette_morph > 0.01f && u->palette_b < 8u) ? u->palette_b : (u->palette_a < 8u ? u->palette_a : 0u);
     uint32_t fxWarp   = (u->fx_flags >> 0u) & 0xFu;
@@ -1493,6 +1481,10 @@ int32_t vj_open_window(uint32_t w, uint32_t h, uint32_t fullscreen) {
         g_vj.buttons.wantsLayer = YES;
         g_vj.buttons.hidden = YES;
         [g_vj.view addSubview:g_vj.buttons];
+        g_vj.control = [[VjControlView alloc] initWithFrame:NSZeroRect];
+        g_vj.control.wantsLayer = YES;
+        g_vj.control.hidden = YES;
+        [g_vj.view addSubview:g_vj.control];
         NSString *suite = NSProcessInfo.processInfo.environment[@"BLOODRAVE_PRACTICE_SUITE"];
         g_vj.preferences = [[NSUserDefaults alloc] initWithSuiteName:suite.length ? suite : @"app.bloodrave.practice"];
         g_vj.invited = [g_vj.preferences boolForKey:@"invited23"];
@@ -1664,7 +1656,9 @@ int32_t vj_poll_events(VjInput *out) {
 void vj_present_cue(const VjCue *cue) {
     @autoreleasepool {
         g_vj.view.learning = cue->lesson != 0 || VJ_PANEL(*cue);
-        [g_vj.buttons present:*cue at:CACurrentMediaTime()];
+        double now = CACurrentMediaTime();
+        [g_vj.buttons present:*cue at:now];
+        [g_vj.control present:*cue at:now];
         if (cue->marks & VJ_PAD_STRIKE) {
             vj_gamepad_feedback(VJ_STRIKES(*cue), (cue->marks & VJ_VIBRATE) != 0);
         }
@@ -1676,7 +1670,7 @@ void vj_present_cue(const VjCue *cue) {
     }
 }
 
-int32_t vj_render_frame(const VjFrame *frame) {
+int32_t vj_render_frame(const VjFrame *frame, float auto_rate) {
     if (!frame || !g_vj.ready) return -1;
     @autoreleasepool {
         id<CAMetalDrawable> drawable = [g_vj.layer nextDrawable];
@@ -1761,7 +1755,7 @@ int32_t vj_render_frame(const VjFrame *frame) {
             [enc setRenderPipelineState:g_vj.scenePipes[vj_scene_index(&uHdr)]];
             [enc setFragmentBytes:&uHdr length:sizeof(VjFrame) atIndex:0];
             if (uHdr.scene_a == VJ_FREEFALL || uHdr.scene_b == VJ_FREEFALL) {
-                FlightRig rig = flight_pose(&g_vj.flight, &uHdr);
+                FlightRig rig = flight_pose_at_rate(&g_vj.flight, &uHdr, auto_rate);
                 [enc setFragmentBytes:&rig length:sizeof(rig) atIndex:2];
             } else g_vj.flight = (FlightState){0};
             [enc setFragmentTexture:g_vj.hdrTex[prevIdx] atIndex:0];
@@ -1874,6 +1868,7 @@ void vj_close_window(void) {
         g_vj.hudBar = nil;
         g_vj.guidance = nil;
         g_vj.buttons = nil;
+        g_vj.control = nil;
         g_vj.preferences = nil;
         g_vj.assistBtn = nil;
         g_vj.audioLabel = nil;

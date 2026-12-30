@@ -68,7 +68,10 @@ priv fn tick_pressure(mut v: PerpetualVj, dt: f32, alpha: f32) -> f32 {
     let g = v.pad_lt
     let free = (1.0 - g) * (1.0 - g)
     let speed = clamp_f32(1.0 - 0.79*g + free*(0.94*v.pad_rt + 0.52*t.pump) + 0.83*t.recoil, 0.16, 2.52)
-    t.motion_time += dt * speed
+    // Integrate local movement separately from the audio and gesture clocks.
+    // The distance clocks already apply their own energy response.
+    let travel_rate = speed * v.auto_rate()
+    t.motion_time += dt * travel_rate * (1.0 + 0.72 * (v.intensity - 1.0))
     v.trigger = t
-    speed
+    travel_rate
 }

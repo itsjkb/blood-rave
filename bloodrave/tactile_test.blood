@@ -291,3 +291,80 @@ test "tactile X release covers every spark after a tap or hold through a frame h
         assert v.scatter.amount == 0.0
     }
 }
+
+test "couch View bumper chords choose spread without changing energy or resuming Auto" {
+    let v = PerpetualVj.new()
+    rehearsal(mut v, VjInput { connected: 1u32, scene_key: 3i32 }, 0.0)
+    let chord = BTN_VIEW | BTN_RB
+    rehearsal(mut v, VjInput { connected: 1u32, pressed: chord, released: chord,
+        modifiers: BTN_RB | (BTN_RB << 16u32) }, 0.0)
+    assert v.color_spread == 3u32 && !v.auto_vj && v.intensity_target == 1.0
+    assert v.practice.cue.notice == SHOW_SPREAD && v.practice.cue.value == 3u32
+    center_hold(mut v, BTN_VIEW, 29u64)
+    assert v.touch.panel == 1u32
+    rehearsal(mut v, VjInput { connected: 1u32, held: BTN_VIEW | BTN_LB, pressed: BTN_LB }, 0.0)
+    assert v.color_spread == 2u32 && v.touch.panel == 0u32
+    rehearsal(mut v, VjInput { connected: 1u32, released: BTN_VIEW, held: BTN_LB }, 0.0)
+    assert !v.auto_vj && v.practice.cue.notice == 0u32 && v.intensity_target == 1.0
+    rehearsal(mut v, VjInput { connected: 1u32, released: BTN_LB }, 0.0)
+    rehearsal(mut v, VjInput { connected: 1u32, pressed: BTN_RB, released: BTN_RB,
+        modifiers: BTN_RB << 16u32 }, 0.0)
+    assert v.practice.cue.notice == SHOW_ENERGY && v.practice.cue.value == 120u32
+    assert v.color_spread == 2u32
+}
+
+test "couch live readouts follow the selected target and respect feedback and blackout" {
+    let v = PerpetualVj.new()
+    rehearsal(mut v, VjInput { connected: 1u32 }, 0.0)
+    rehearsal(mut v, VjInput { connected: 1u32, pressed: BTN_LEFT, released: BTN_LEFT }, 0.0)
+    assert v.practice.cue.notice == SHOW_WORLD && v.practice.cue.value == 22u32
+    let tile = BTN_MENU | BTN_UP
+    rehearsal(mut v, VjInput { connected: 1u32, pressed: tile, released: tile }, 0.0)
+    assert v.practice.cue.notice == SHOW_TILE && v.practice.cue.value == 1u32
+    assert v.fx_tile == 1u32 && v.mood_target == 0u32
+    v.touch.diamond = false
+    rehearsal(mut v, VjInput { connected: 1u32, pressed: tile, released: tile }, 0.0)
+    assert v.fx_tile == 2u32 && v.practice.cue.notice == 0u32
+    v.touch.diamond = true
+    rehearsal(mut v, VjInput { connected: 1u32, pressed: BTN_LB, lt: 1.0 }, 0.0)
+    assert v.practice.cue.notice == 0u32 && v.blackout == 1.0
+}
+
+test "couch all nine stops separate quiet and saturated movement without shifting beat time" {
+    for level in 0..2u32 {
+        let m = show_clock(120u32, 0.0)
+        m.energy = level.to_f32()
+        m.kick = level.to_f32()
+        let prior = 0.0
+        let prior_motion = 0.0
+        for i in 0..9u32 {
+            let v = PerpetualVj.new()
+            v.mood_weights = [0.0,0.0,0.0,1.0,0.0]
+            v.intensity_target = energy_stop(i)
+            let f = step_n(mut v, m, 30u64)
+            assert v.gate_depth > prior + 0.04
+            assert f.time_sec > prior_motion + 0.04
+            assert approx(f.clock_sec, 0.50, 0.001)
+            if i == 4u32 { assert approx(f.time_sec, f.clock_sec, 0.001) }
+            prior = v.gate_depth
+            prior_motion = f.time_sec
+        }
+    }
+}
+
+test "couch hold A through a late Menu effect and a world switch without an early release" {
+    let v = PerpetualVj.new()
+    rehearsal(mut v, VjInput { connected: 1u32 }, 0.0)
+    let both = BTN_A | BTN_MENU
+    rehearsal(mut v, VjInput { connected: 1u32, pressed: BTN_A, held: BTN_A }, 0.0)
+    rehearsal(mut v, VjInput { connected: 1u32, pressed: BTN_MENU, held: both }, 0.0)
+    for _n in 0..31u64 { rehearsal(mut v, VjInput { connected: 1u32, held: both }, 0.0) }
+    assert v.touch.panel == 0u32 && v.drop_sources != 0u32
+    rehearsal(mut v, VjInput { connected: 1u32, pressed: BTN_RIGHT, held: both | BTN_RIGHT }, 0.0)
+    assert v.fx_kaleido == 1u32 && v.practice.cue.notice == SHOW_KALEIDO
+    rehearsal(mut v, VjInput { connected: 1u32, released: BTN_MENU | BTN_RIGHT, held: BTN_A }, 0.0)
+    rehearsal(mut v, VjInput { connected: 1u32, pressed: BTN_RIGHT, held: BTN_A | BTN_RIGHT }, 0.0)
+    assert v.drop_sources != 0u32 && !v.manual_hit && current_scene_target(v) == 1u32
+    rehearsal(mut v, VjInput { connected: 1u32, released: BTN_A | BTN_RIGHT }, 0.0)
+    assert v.manual_hit && v.fx_kaleido == 1u32
+}

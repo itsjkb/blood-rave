@@ -61,7 +61,7 @@ In Blood:
 pub struct MyUniforms { ... } // >64B: omit Copy; borrows as `const MyUniforms *`
 
 pub extern service Native {
-    fn render(u: MyUniforms) -> i32 = "vj_render_frame"       // const MyUniforms *
+    fn render(u: MyUniforms, auto_rate: f32) -> i32 = "vj_render_frame"  // const MyUniforms *, float
     fn poll(mut inp: VjInput) -> i32 = "vj_poll_events"       // VjInput *
 }
 
@@ -117,8 +117,9 @@ pub fn main() -> u8 {
 - **`bloodrave/` (Blood Rave VJ instrument)** — Blood audio/autopilot engine + native Metal renderer + CoreAudio system audio tap + GameController:
   - `bloodrave/audio.blood` — Live system audio / mic + 128 BPM synth fallback + 3-band percussion detector (`@budget(max_heap_allocs: 0)`).
   - `bloodrave/autopilot.blood` — Auto-VJ, 23 worlds, 8 palettes, 5 moods, 9 energy stops, performance controls and drop envelopes.
+  - `bloodrave/director.blood` tracks musical sections and trusted onsets, selects phrase boundaries and paces the Auto camera. `director_test.blood` exercises handoffs and missing beats.
   - `bloodrave/tactile.blood` routes center buttons, D-pad shortcuts and voice envelopes. The gamepad captures edges in `native/vj_gamepad.m` and uses CoreHaptics when supported.
-  - `bloodrave/practice.blood` — Lesson navigation and gesture recognition. `assist.blood` schedules suggestions, `sticks.blood` handles camera motion and `trigger.blood` handles pressure. `native/vj_guidance.h` draws the local cues in AppKit. The 76-byte `VjCue` stays separate from the 420-byte `VjFrame`.
+  - `bloodrave/practice.blood` — Lesson navigation and gesture recognition. `assist.blood` schedules suggestions, `sticks.blood` handles camera motion and `trigger.blood` handles pressure. `native/vj_guidance.h` draws the local cues in AppKit. The 84-byte `VjCue` stays separate from the 420-byte `VjFrame`. The second argument of `vj_render_frame` is the blended camera rate for Freefall on the CPU.
   - `bloodrave/main.blood` — `VjNative` FFI loop + unit tests.
   - `bloodrave/native/vj_abi.h` — Shared `VjInput` / `VjFrame` layout. Keep C, Blood and Metal in step.
   - `bloodrave/native/vj_audio.m` — CoreAudio process tap + `AudioQueue` fallback + `vDSP` FFT.
@@ -153,7 +154,7 @@ Full tables, setup and troubleshooting: [`README.md`](README.md).
 | D-pad left / right | Previous / next world, wrapping Tunnel ↔ Freefall | ← / → or [ / ] |
 | D-pad up / down | Next / previous mood | Shift+1 through Shift+5 select Jungle, Beach, Lounge, Club and Warehouse |
 | View + up / down | Next / previous palette | P advances |
-| View + left / right | Previous / next spread | C advances |
+| View + left / right or View + LB / RB | Previous / next spread | C advances |
 | Menu + left / right / up / down | Mirror / kaleido / tile / warp | X / K / T / W |
 | L3 / R3 | Recenter / neon edges | — / N |
 | Tap View / Menu | Resume Auto / clear FX | 0 / Z |
@@ -164,7 +165,7 @@ Full tables, setup and troubleshooting: [`README.md`](README.md).
 | In practice, D-pad L / R and Menu | Repeat / skip and exit | `←` / `→` and `G` or `Esc` |
 | — | Panel / record / fullscreen / audio mode | `H` / `R` / `F` / `M` |
 
-Energy stops: `0.40 0.55 0.70 0.85 1.00 1.20 1.45 1.80 2.20`. Hold View or Menu first. A shortcut still works after its card opens at 450 ms. Release Menu before navigating settings with up/down and A. Tap Menu to close. Settings includes Invert once, the optional diamond and vibration. X modifier and both L3 chords are retired.
+Energy stops: `0.40 0.55 0.70 0.85 1.00 1.20 1.45 1.80 2.20`. Hold View or Menu first. A shortcut still works after its card opens at 450 ms. Holding a face button suppresses the card and the long hold’s tap action. Release a spread bumper before using it for an energy reset. Release Menu before navigating settings with up/down and A. Tap Menu to close. Settings includes Invert once, the optional diamond and vibration. X modifier and both L3 chords are retired.
 
 A, Space and a stage click share the same drop. Try the same hold in Tunnel (`1`), Jelly (`5`) and Laser (`9`) to open the ribs, propel the bell and fan the beams. The [twelve-world guide](DESIGN.md#what-moves-on-a) lists each movement and what follows it.
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.6.0 · Live controls and Intelligent Auto-VJ
+
+- Step energy down with LB, up with RB or reset with both. Nine speeds from 0.40× to 2.20× affect travel and local motion, even during loud passages.
+- Hold View and tap a bumper to change color spread. The D-pad shortcuts remain available. Brief optional labels show the result without appearing in recordings.
+- Hand the current shot back to Auto with View. Auto listens for breaks and returns, respects held gestures and keeps making gradual choices when the tempo is uncertain.
+- Fixed unintended energy resets after a View shortcut and accidental Auto or effect changes when holding a center button with a face button.
+
 ## 2.5.0 · Signature worlds
 
 - Play 23 worlds. The first twelve keep their direct keys. Use the H panel to jump anywhere or step left from Tunnel for Freefall.

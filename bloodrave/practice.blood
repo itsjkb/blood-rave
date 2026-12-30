@@ -90,6 +90,8 @@ pub struct VjCue {
     pub face: u32 = 0u32
     pub amount: f32 = 0.0
     pub aim: f32 = 0.0
+    pub notice: u32 = 0u32
+    pub value: u32 = 0u32
 }
 
 pub struct Practice {
@@ -356,6 +358,12 @@ priv fn tick_guidance(mut v: PerpetualVj, m: AudioMetrics, dt: f32) {
     if v.touch.pad_press != 0u32 { cue.marks |= 1u32 << 29u32 }
     if v.touch.cancelled { cue.marks |= 1u32 << 30u32 }
     if v.blackout >= 0.999 { cue.marks |= 1u32 << 31u32 }
+    if v.touch.diamond && !hidden && !v.touch.cancelled && v.blackout < 0.999 && g.lesson == 0u32 && v.touch.panel == 0u32 {
+        cue.notice = v.touch.notice
+        cue.value = v.touch.value
+    }
+    v.touch.notice = 0u32
+    v.touch.value = 0u32
     g.cue = cue
     v.practice = g
 }

@@ -2,7 +2,16 @@
 
 > **Evidence boundary:** All automated checks and GPU matrix runs in this log were executed on an **Apple M4** (macOS 26.6.2, build `25G83`) with a **Built-in Liquid Retina Display (2880×1864)**. Physical **M5 Mac mini**, **98-inch TCL 4K60 HDR TV**, and **physical Xbox Wireless Controller** checks are **pending / blocked** on hardware and are listed separately below.
 
+## v2.6.0 · Live controls and Auto-VJ
+
+On Apple M4, the offscreen Metal probe passed all 1,035 settings, 506 directed endpoints and three Neon Tunnel reversals into Freefall. The frame-65 comparison with solo Neon Tunnel had zero mean RGB difference. Controller feedback on and off produced identical captures over 8,640 frames per run.
+
+Across 1,840 adjacent energy comparisons at 192×108, every pair differed in motion. In 34 pairs the higher stop had equal or lower mean frame-to-frame pixel change. Confirm perceived direction from the couch with labels hidden, especially in quiet Jelly, Groove and Eclipse.
+
+The stacked Ferrotide → Jelly test at 2.20× used 1536×864 internally and 3840×2160 output. Across three runs, 452 of 540 frames exceeded 16.67 ms. A separate run with the recording pass enabled exceeded it on 180 of 180 frames, without encoding. See the [next milestone](../../docs/v2.7.0-brief.md) for the comparison plan.
+
 ---
+
 
 ## Signature worlds
 
@@ -184,7 +193,7 @@ Compiled against `bloodrave/native/vj_abi.h` (with `_Static_assert` guards):
   - Five appended floats hold `drop_direction @ 352`, `drop_reveal @ 356`, `drop_overdrive @ 360`, `drop_age @ 364` and `drop_scale @ 368`. The `u32 burst_palette @ 372` uses 1–8 for a wave or zero to disable it. C asserts all six offsets and Metal asserts the size.
   - The prototype appends `squeeze @ 376`, `surface @ 380`, `coat @ 384`, `surface_age @ 388`, `scatter_age @ 392` and `coat_age @ 396`. X uses the existing particle accent.
 - Pressure adds gravity, rebound, pump and clock time at offsets 400–412.
-- The 76-byte `VjCue` travels from Blood to AppKit via `vj_present_cue`. C checks `progress @ 16`, `confirmed @ 32` and `beats @ 48`. It never enters Metal.
+- The original 76-byte `VjCue` (84 bytes in the v2.6 preview with the control label and value appended) travels from Blood to AppKit via `vj_present_cue`. C checks `progress @ 16`, `confirmed @ 32` and `beats @ 48`. It never enters Metal.
 
 ### Implemented Control & Display Safeguards (Code Verified)
 

@@ -17,6 +17,8 @@
 
 Play music on your Mac and watch **Auto-VJ** move through sound-reactive 3D worlds. Take over with an Xbox controller or keyboard to steer the camera, layer effects and time a blackout to the drop. Press <kbd>0</kbd> to hand the set back to Auto-VJ.
 
+**Playing from the couch?** See the [D-pad map](#xbox-controller) for quick changes during a set. [Version 2.6](docs/v2.6.0-brief.md) combines nine energy steps with a director that listens for breaks and returns.
+
 ## Quick start
 
 You’ll need **macOS 15+ on Apple Silicon**, Xcode Command Line Tools with Clang 16+ and [Blood v0.0.22](https://blood-lang.org).
@@ -98,7 +100,15 @@ On the D-pad, **up** advances through these moods in order. **Down** goes back. 
 
 A mood change blends over four beats (2 s without a tempo). Choosing another mood mid-blend continues from the current look. It keeps your world, palette, FX, recording and Auto/manual state.
 
-Auto-VJ chooses from the current mood’s favorites three times out of four on average. The remaining choices can reach any other world, including Freefall.
+### Hand the set back to Auto
+
+**Select a world to take over.** Tap View or press `0` to ease back into Auto over one beat. Keep holding A through a change and release when you want the hit. The camera picks up from the current shot. Your mood, energy, spread, palette and effects carry across.
+
+With a reliable pulse, Auto considers one change every 16 accepted beats. A world normally gets at least 32 beats, or 48 on a soft passage. Auto learns the spacing of repeated kicks so a regular rest in a syncopated groove can pass without a drop. It keeps a breakdown or rising snare roll in the current world. Listen for the kick returning under the melody and watch the same world answer it. If the roll fades away, the camera relaxes. Without a reliable clock, Auto needs at least 12 seconds of sound and an established pulse before it can make a change on another real kick. A passage without kicks holds its shot. A brief mute of up to two beats can still lead into a return.
+
+Use **View + ↑ / ↓** or **P** to choose a palette while Auto plays. A change protects it for at least 16 accepted beats. The next eligible phrase can introduce a new palette. A drop leaves the colors alone.
+
+Auto-VJ chooses from the current mood’s favorites three times out of four on average. The remaining choices explore the set, including Freefall. Auto avoids switching straight back to the world it just left.
 
 | Mood | Favored worlds |
 |---|---|
@@ -110,7 +120,9 @@ Auto-VJ chooses from the current mood’s favorites three times out of four on a
 
 ## Energy
 
-Stops: **0.40 · 0.55 · 0.70 · 0.85 · 1.00 · 1.20 · 1.45 · 1.80 · 2.20×**
+**LB and RB set the pace for the whole set.** Use LT and RT for a temporary change under your fingers.
+
+The nine stops are **0.40 · 0.55 · 0.70 · 0.85 · 1.00 · 1.20 · 1.45 · 1.80 · 2.20×**.
 
 - `LB` steps down and `RB` steps up, one stop per tap. Holding does not repeat.
 - Press `LB` and `RB` together to return to 1.00×.
@@ -119,6 +131,8 @@ Stops: **0.40 · 0.55 · 0.70 · 0.85 · 1.00 · 1.20 · 1.45 · 1.80 · 2.20×*
 - Energy changes camera travel, beat accents and particle activity. It keeps your mood, world and tempo.
 - It stays put across moods, worlds, Auto-VJ and pad reconnects.
 - The panel (`H`) shows the current mood and multiplier.
+
+**Hard to see a change?** Select Suspension, release both triggers and watch the passing towers. From 1.00×, tap LB four times, then RB eight times. Compare the two extremes and press both bumpers to reset. Watch the multiplier in H to check each tap. The renderer applies energy to the whole travel speed after limiting the musical input, so loud passages keep distinct steps.
 
 ## Playing a drop
 
@@ -134,7 +148,7 @@ Try eight quick taps, then give the next hit some room. One tap per beat stays s
 | Overdrive | Hold RT through the release to stretch the particles into trails. |
 | Color Burst | Overlap A and Y, then release A to send color outward. On the keyboard hold Space and tap A. |
 
-Stack all three for one impact. Y is temporary. To keep a new palette, use View + up/down or press P during the hold. That choice survives cancellation and supplies the burst color.
+Stack all three for one impact. Y is temporary. To select a new palette, use View + up/down or press P during the hold. That choice survives cancellation and supplies the burst color.
 
 ### Practice and Performance Assist
 
@@ -163,7 +177,25 @@ Suggestions follow the current pulse. Ignore them freely or switch modes during 
 
 ## Xbox controller
 
-Connect over Bluetooth or USB-C before or after launch. Try one button at a time with the diamond off. Then hold two together. The face buttons respond on contact, sustain while held and ease away on release.
+Connect over Bluetooth or USB-C before or after launch. In live play, the D-pad changes the scene. Hold **View** (overlapping rectangles) first for color or **Menu** (three lines) first for effects. Tap a direction while holding the modifier. Release the modifier last.
+
+| Hold | ← | → | ↑ | ↓ |
+|---|---|---|---|---|
+| Neither | Previous world | Next world | Next mood | Previous mood |
+| View | Previous color spread | Next color spread | Next palette | Previous palette |
+| Menu | Mirror | Kaleidoscope | Tile | Warp |
+
+**Press ← or → alone to take manual control.** Tap View alone to resume Auto-VJ. Tap Menu alone to clear effects while keeping the world, mood, palette, spread and energy.
+
+**Try View + LB / RB** for previous / next spread without reaching for the D-pad. Hold View first. This shortcut leaves energy alone. A bumper used for spread stays out of the energy reset until you release it. A label in the upper left shows the new setting for about a second. Hide it with the button diamond in Settings.
+
+Hold View or Menu for 450 ms to see controls or settings. With A, B, X or Y held, a long hold stays available for shortcuts and releasing it leaves the set alone. Use a short tap for Auto or Clear FX.
+
+**Color spread** sets how many hues share the scene. Cycle through one, two, three and Rainbow. **Palette** chooses the color family. Each Menu direction cycles its own effect back to off. Effects can stack. See [performance keys](#performance-keys) for the modes.
+
+**Try a transition.** Pick a world with →. Hold X to leave trails, tap → again and release X in the new world. Hold View and tap → to cycle the spread, then release View. Hold Menu and tap ↑ for tiles. Tap Menu alone to clear them before the next drop.
+
+The face buttons respond on contact, sustain while held and ease away on release.
 
 | Button | Action | Keyboard |
 |---|---|---|
@@ -180,11 +212,6 @@ Connect over Bluetooth or USB-C before or after launch. Try one button at a time
 | LT | Contract, slow and dim the scene all the way to black |
 | RT | Expand, speed up, increase bloom and push particles |
 | LB / RB | Energy down / up. Both reset to 1.00×. |
-| D-pad left/right | Previous / next world, switching to manual |
-| D-pad up/down | Next / previous mood |
-| View + up/down | Next / previous palette |
-| View + left/right | Previous / next spread |
-| Menu + left/right/up/down | Mirror / kaleidoscope / tile / warp |
 | L3 on release / R3 | Recenter / toggle neon edges |
 | Tap View / tap Menu | Resume Auto over one beat / clear stacked FX |
 | Hold View / hold Menu | Show controls / open settings |
@@ -198,7 +225,7 @@ Press the center button first for a shortcut. Even if the card opens after **450
 
 Try **X** (keyboard **S**) in Jelly. Watch the bell light from within and the glow travel down the tendrils. In Tunnel, reflections skim the ribs and leave the recesses dark. In Laser, short shafts of light catch the drifting particles. Tap again to add trails while the first ones drift away.
 
-The old X modifier and L3+X / L3+B shortcuts are retired. Use A if Guide is reserved by macOS. Record with R or the operator panel.
+Use A if Guide is reserved by macOS. Record with R or the operator panel.
 
 ## Keyboard and mouse
 

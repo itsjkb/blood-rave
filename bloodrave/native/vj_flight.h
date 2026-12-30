@@ -50,7 +50,7 @@ static inline int fpart(FlightRig *r,int kind,F3 center,F3 up,F3 front,float x,f
 static inline void fbone(FlightRig *r,int kind,F3 a,F3 b,F3 front,float x,float z,float overhang) {
     fpart(r,kind,(a+b)*.5f,a-b,front,x,.5f*simd_length(a-b)+overhang,z);
 }
-static inline FlightRig flight_pose(FlightState *s,const VjFrame *f) {
+static inline FlightRig flight_pose_at_rate(FlightState *s,const VjFrame *f,float auto_rate) {
     FlightRig r={0};
     float dt=fminf(.08f,fmaxf(.001f,f->dt_sec));
     // Clock zero is a stationary pose for the isolated lighting fixtures.
@@ -62,7 +62,9 @@ static inline FlightRig flight_pose(FlightState *s,const VjFrame *f) {
     float g=fsat(f->gravity),rt=fsat(f->bloom_gain-1.f);
     float tempo=.94f*f->mood_weights[0]+.81f*f->mood_weights[1]+.68f*f->mood_weights[2]+1.29f*f->mood_weights[3]+1.10f*f->mood_weights[4];
     float speed=(.12f+.88f*(1-g)*(1-g))*(1.f+rt*.87f);
-    float rate=(.84f+f->bass*.41f+f->kick*.31f+f->bands[0]*.19f)*tempo*(.48f+.62f*sqrtf(fmaxf(.4f,f->intensity)));
+    float rate=(.84f+f->bass*.41f+f->kick*.31f+f->bands[0]*.19f)*tempo*(1.10f + .88f*(fmaxf(.4f,f->intensity)-1.f));
+    // Only modulate descent. The dive, echo and limb response use real time.
+    rate*=fminf(1.28f,fmaxf(.60f,auto_rate));
     float pull=fsat(.60f*roll+draw+.14f*f->squeeze);
     // Only a real charge exceeds tap strength. A second strike cannot rewind
     // a dive in progress. Retain a short extension through the smaller echo.
@@ -216,5 +218,8 @@ static inline FlightRig flight_pose(FlightState *s,const VjFrame *f) {
         q->bounds=(F4){bx-view*c.x/c.z,by-view*c.y/c.z,edge,edge};
     }
     return r;
+}
+static inline FlightRig flight_pose(FlightState *s,const VjFrame *f) {
+    return flight_pose_at_rate(s,f,1.f);
 }
 #endif

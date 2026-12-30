@@ -75,6 +75,13 @@ int main(void) {
         button_change(VJ_BTN_VIEW, NO);
         button_change(VJ_BTN_DPAD_RIGHT, YES);
         assert(read_edges(&out) && (out.modifiers & VJ_BTN_DPAD_UP) && !(out.modifiers & VJ_BTN_DPAD_RIGHT));
+        reset_edges(0);
+        button_change(VJ_BTN_VIEW, YES);
+        button_change(VJ_BTN_RB, YES);
+        button_change(VJ_BTN_VIEW, NO);
+        button_change(VJ_BTN_RB, NO);
+        button_change(VJ_BTN_LB, YES);
+        assert(read_edges(&out) && out.modifiers == (VJ_BTN_RB | ((VJ_BTN_LB | VJ_BTN_RB) << 16)));
         button_change(VJ_BTN_B, YES);
         reset_edges(VJ_BTN_A);
         assert(!read_edges(&out) && !out.pressed && !out.released && out.held == VJ_BTN_A);
