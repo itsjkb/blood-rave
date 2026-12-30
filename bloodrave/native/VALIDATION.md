@@ -4,6 +4,64 @@
 
 ---
 
+## Signature worlds
+
+The v2.5.0 candidate combines the 22-world set with Freefall as world 23. The original twelve shortcuts still select the same scenes. In the H panel, Freefall follows Groove. Press left from Tunnel to reach Freefall directly. It is available to Auto through the exploratory selection in all five moods.
+
+### Reproduce on Apple Silicon
+
+From the repository root with Blood and the macOS build tools installed, run these checks with the app closed. The last command runs the optional VM lane separately.
+
+```sh
+cd bloodrave
+export BLOOD_NO_VERDICT_CACHE=1
+blood check
+blood test
+blood test --engine native
+blood lint
+blood build -o ./bloodrave
+codesign --verify --strict ./bloodrave
+(cd native && xxd -i vj_shaders.metal | cmp - vj_shaders_inc.h)
+clang -std=c23 -O2 -fobjc-arc native/tests/vj_feedback_probe.m \
+  -framework Foundation -framework Metal -o /tmp/vj-feedback
+/tmp/vj-feedback
+blood test --engine vm
+```
+
+| Check on Apple M4 | Result |
+|---|---|
+| Default runner | 126 passed, zero skipped or refused |
+| Explicit native runner | 126 passed, zero skipped or refused |
+| Forced VM | 119 passed, zero failed, seven refused at the 67,108,864-byte cap |
+| Build | Clean build reproduced the ad hoc signed executable. Lint retained the existing 116-byte VjInput copy advice. |
+| Shader | The 243,483-byte Metal source appeared once in the executable. The generated header matched xxd byte for byte. |
+| AppKit and input | Simulated buttons, all five mood shortcuts, all 23 world buttons, action targets, labels and bounds passed at 1080p and 4K. |
+
+The same seven long tests reached the VM cap in the 22-world baseline. They cover passage and hand roll, quiet live input and the five-minute set, the five material worlds, world switching, Assist handoff, the live beat clock and the 1,800-frame Auto run. Each ran to completion in the native suite. The 420-byte VjFrame carries five mood weights. Freefall binds its articulated pose separately, only when either endpoint needs it.
+
+### What the GPU checks cover
+
+The embedded [Metal probe](tests/vj_feedback_probe.m) uses 192×108 offscreen textures with retained history, seeded particles, simulated HDR headroom of 3× and a separate SDR recording pass.
+
+- **23 × 5 × 9.** The 1,035 settings passed 24,840 music and 24,840 pressure frames. The probe checked finite output, quiet recovery, Live Only silence, manual blackout and full LT. It also ran 7,360 drop frames and 10,350 matched tactile frames.
+- **World changes.** All 506 directed transition endpoints passed. The largest mean absolute RGB difference from the matching solo endpoint was 0.0009 out of 255.
+- **Freefall X.** Across 90 matched attack and hold checks, including all nine Club energy levels, no channel dimmed outside the glove and boot neighborhoods. At most 197 of 20,736 pixels lost more than 0.01 in a linear channel inside the neighborhoods.
+- **Neon Tunnel reversal.** Start toward Disco Ball, reverse at frame 23 and retarget Freefall at zero coverage at frame 65. The initial combined build changed across repeats at frame 65. Keeping the four neon passage functions out of line fixed it. The regression draws the same frame through the ordinary Neon Tunnel pipeline with identical history and particles, then compares all 90 captured frames across three runs.
+
+### Additional matched replays
+
+These measurements used local scripted inputs and the same embedded shader. They are separate from the checked-in probe.
+
+- All 462 directed changes among the first 22 worlds passed 55,440 retained frames including reversals. The 44 directed sweeps between Freefall and every other world passed 5,280 frames. Ten reversal and retarget sequences matched byte for byte over two 1,200-frame capture runs. The zero-weight Neon Tunnel frame matched the solo image in scene, simulated display and capture on three resets.
+- Against the 22-world build, 227 RGB samples in 1,100 SDR frames differed by one code value. All other samples matched. Against standalone Freefall, 50 reset poses matched exactly in linear scene, simulated display and SDR capture. In 540 retained Freefall frames, two of 33,592,320 capture RGB samples differed by one code value. The largest linear scene difference was 0.0004883.
+- All 1,150 paired capture images with the operator panel shown and hidden matched exactly. This checks recording pixels before encoding.
+
+### Remaining checks
+
+The earlier M4 performance study used 1536×864 internally with a 3840×2160 output. In a heavily loaded Ferrotide → Jelly blend, all 180 display samples and 120 of 180 recording samples exceeded 16.67 ms. A lower-load repeat still missed 53 display frames. These measurements predate the combined build. The projected edges reduce distant bridge shimmer, though the Suspension road can still shimmer. The [early echo limitation](#motion-and-input-evidence) also carries forward.
+
+Test Xbox feel, live audio, encoded A/V sync, physical HDR, TV latency and five-minute presented frame pacing on the target M5 Mac mini and TCL display. Offscreen checks cannot establish those results.
+
 ## World-specific drops
 
 The v2.4.0 build matches the audited candidate `6ff98278` byte for byte. It retains the v2.3.0 control logic and 416-byte stage frame. Run `./bloodrave/bloodrave` from the repository root. The [motion guide](../../DESIGN.md#what-moves-on-a) describes what moves first and what follows.

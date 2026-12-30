@@ -361,24 +361,24 @@ test "mood transitions ease over 2s without tempo, retarget mid-blend, and prese
     let f0 = vj.step(m, [0.0; 8], 0.016667, 3840u32, 2160u32, 60.0)
     assert approx(f0.mood_weights[0], 1.0, 0.001)
 
-    // Keyboard mood request -> Velvet Lounge (2)
+    // Keyboard mood request -> Beach (2)
     vj.apply_input(VjInput { mood_request: 2u32 }, mut a)
     let f_mid = step_n(mut vj, m, 60u64) // ~1.0 s (halfway through 2.0 s)
     assert f_mid.mood_weights[0] > 0.1 && f_mid.mood_weights[0] < 0.9
     assert f_mid.mood_weights[1] > 0.1 && f_mid.mood_weights[1] < 0.9
-    let sum_mid = f_mid.mood_weights[0] + f_mid.mood_weights[1] + f_mid.mood_weights[2] + f_mid.mood_weights[3]
+    let sum_mid = f_mid.mood_weights[0] + f_mid.mood_weights[1] + f_mid.mood_weights[2] + f_mid.mood_weights[3] + f_mid.mood_weights[4]
     assert approx(sum_mid, 1.0, 0.002)
 
-    // Mid-blend retarget to Berghain Industrial (4)
+    // Mid-blend retarget to Warehouse (5)
     let w1_before = f_mid.mood_weights[1]
-    vj.apply_input(VjInput { mood_request: 4u32 }, mut a)
+    vj.apply_input(VjInput { mood_request: 5u32 }, mut a)
     let f_next = vj.step(m, [0.0; 8], 0.016667, 3840u32, 2160u32, 60.0)
     // No pop: starts from current blend
     assert approx(f_next.mood_weights[1], w1_before, 0.02)
 
     // Finish transition
     let f_done = step_n(mut vj, m, 130u64)
-    assert approx(f_done.mood_weights[3], 1.0, 0.001)
+    assert approx(f_done.mood_weights[4], 1.0, 0.001)
     assert approx(f_done.mood_weights[0], 0.0, 0.001)
 
     // State preserved across mood changes
@@ -614,7 +614,7 @@ test "tactile L3 and X leave the D-pad available for mood" {
     assert vj.fx_mirror == 0u32
     assert vj.fx_kaleido == 0u32
     assert vj.fx_tile == 0u32
-    assert vj.mood_target == 3u32
+    assert vj.mood_target == 4u32
 }
 
 test "B5 slow mouse motion steers steadily without shaking and returns within 300ms" {
@@ -872,7 +872,7 @@ test "T22 quiet live, RMS-only probe, high-only input, 6.5s Auto fallback, Live 
             if s < min_sig { min_sig = s }
         }
         assert f.blackout == 0.0
-        assert approx(f.mood_weights[0] + f.mood_weights[1] + f.mood_weights[2] + f.mood_weights[3], 1.0, 0.002)
+        assert approx(f.mood_weights[0] + f.mood_weights[1] + f.mood_weights[2] + f.mood_weights[3] + f.mood_weights[4], 1.0, 0.002)
     }
     assert min_sig > 0.035
 
@@ -915,10 +915,10 @@ test "T26 world switches via key 2, arrow, D-pad right under X, and Auto stay fi
             vj.apply_input(inp, mut a)
             let m = a.step(VjAudioFrame {}, dt)
             let f = vj.step(m, a.bands, dt, 3840u32, 2160u32, 60.0)
-            assert f.scene_a < 12u32 && f.scene_b < 12u32
+            assert f.scene_a < SCENE_COUNT && f.scene_b < SCENE_COUNT
             assert f.scene_morph >= 0.0 && f.scene_morph <= 1.0
             assert f.blackout == 0.0
-            assert approx(f.mood_weights[0] + f.mood_weights[1] + f.mood_weights[2] + f.mood_weights[3], 1.0, 0.002)
+            assert approx(f.mood_weights[0] + f.mood_weights[1] + f.mood_weights[2] + f.mood_weights[3] + f.mood_weights[4], 1.0, 0.002)
             if fr >= 360u64 {
                 assert metal_gate_signal(f) > 0.1
             }
@@ -976,4 +976,91 @@ test "T22 #133 non-admitted subthreshold spectrum fades to exact black in LiveOn
     }
     assert rec_src == 0u32
     assert rec_sig >= 0.012
+}
+
+test "All 23 worlds select, wrap in both directions and return to Auto" {
+    let a = AudioAnalyzer.new()
+    for index in 0..23u32 {
+        let v = PerpetualVj.new()
+        v.apply_input(VjInput { connected: 1u32, scene_key: (index + 1u32).to_i32() }, mut a)
+        assert current_scene_target(v) == index && !v.auto_vj
+        v.apply_input(VjInput { connected: 1u32, scene_key: 24i32 }, mut a)
+        assert current_scene_target(v) == index
+        v.apply_input(VjInput { connected: 1u32, pressed: BTN_RIGHT, released: BTN_RIGHT }, mut a)
+        assert current_scene_target(v) == (index + 1u32) % 23u32
+        v.apply_input(VjInput { connected: 1u32, flags: 32u32 }, mut a)
+        assert current_scene_target(v) == index
+        v.apply_input(VjInput { connected: 1u32, pressed: BTN_LEFT, released: BTN_LEFT }, mut a)
+        assert current_scene_target(v) == (index + 22u32) % 23u32
+        v.apply_input(VjInput { connected: 1u32, flags: 64u32 }, mut a)
+        assert current_scene_target(v) == index
+        v.apply_input(VjInput { scene_key: 0i32 }, mut a)
+        assert v.auto_vj
+    }
+}
+
+test "Auto reaches every world in every mood without immediate repeats" {
+    for mood in 0..5u32 {
+        let v = PerpetualVj.new()
+        v.mood_target = mood
+        let seen: u32 = 0u32
+        for _turn in 0..2048u32 {
+            let next = pick_auto_world(mut v)
+            assert next < 23u32 && next != v.scene_a
+            seen = seen | (1u32 << next)
+            v.scene_a = next
+        }
+        assert seen == 8388607u32
+    }
+}
+
+test "Original worlds 17-21 export continuous passage and hand_roll with 420-byte frame" {
+    let a = AudioAnalyzer.new()
+    let m = AudioMetrics {}
+    for id in 17u32..22u32 {
+        let v = PerpetualVj.new()
+        v.apply_input(VjInput { connected: 1u32, scene_key: (id + 1u32).to_i32() }, mut a)
+        // Wait for the morph from world 0 to complete (~3.6 s at 60 Hz)
+        let f0 = step_n(mut v, m, 300u64)
+        let f1 = step_n(mut v, m, 60u64)
+        assert f0.scene_a == id
+        assert f0.passage >= 1.0
+        assert f1.passage > f0.passage
+        assert f1.hand_roll == 0.0
+        assert f1.blackout == 0.0
+        assert f1.zoom >= 0.65 && f1.zoom <= 1.80
+        // Deliberate right-stick X roll feeds hand_roll cleanly
+        v.apply_input(VjInput { connected: 1u32, rx: 1.0 }, mut a)
+        let f2 = step_n(mut v, m, 10u64)
+        assert f2.hand_roll > 0.0
+    }
+}
+
+test "all five mood keys settle in order and D-pad up wraps Warehouse to Jungle" {
+    let v = PerpetualVj.new()
+    let a = AudioAnalyzer.new()
+    for i in 0..5u64 {
+        v.apply_input(VjInput { mood_request: i.to_u32() + 1u32 }, mut a)
+        let frame = step_n(mut v, AudioMetrics { bpm_x10: 0u32 }, 130u64)
+        assert v.mood_target == i.to_u32()
+        assert approx(frame.mood_weights[i], 1.0, 0.001)
+    }
+    v.apply_input(VjInput { connected: 1u32 }, mut a)
+    v.apply_input(VjInput { connected: 1u32, held: BTN_UP, pressed: BTN_UP }, mut a)
+    assert v.mood_target == 0u32
+}
+
+test "Freefall follows Groove, preserves its rig clock and wraps back to Tunnel" {
+    let v = PerpetualVj.new()
+    let a = AudioAnalyzer.new()
+    let m = AudioMetrics {}
+    v.apply_input(VjInput { connected: 1u32, scene_key: 23i32 }, mut a)
+    let f = step_n(mut v, m, 301u64)
+    assert f.scene_a == 22u32 && f.passage == 0.0 && !v.auto_vj
+    v.apply_input(VjInput { connected: 1u32, flags: 64u32, rx: 0.71 }, mut a)
+    let out = step_n(mut v, m, 12u64)
+    assert out.scene_a == 22u32 && out.scene_b == 0u32 && out.hand_roll > 0.0
+    assert out.passage == 0.0 && out.clock_sec > f.clock_sec
+    v.apply_input(VjInput { connected: 1u32, flags: 32u32 }, mut a)
+    assert current_scene_target(v) == 22u32
 }

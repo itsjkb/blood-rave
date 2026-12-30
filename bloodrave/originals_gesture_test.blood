@@ -1,0 +1,127 @@
+/// CPU-only gesture contract tests for material worlds 17..21
+/// (Suspension, Ferrotide, Pendulum, Stepwell, Groove) on the 420-byte VjFrame ABI.
+/// Run with the rest of the package using `blood test`.
+namespace bloodrave
+
+test "all five material worlds drive every 420-byte gesture channel cleanly" {
+    let dt: f32 = 0.016667
+    for id in 17u32..22u32 {
+        let a = AudioAnalyzer.new()
+        let vj = PerpetualVj.new()
+        let m = AudioMetrics { bpm_x10: 1200u32, audio_source: 2u32 }
+
+        // Select world directly and let morph complete
+        vj.apply_input(VjInput { connected: 1u32, scene_key: (id + 1u32).to_i32(), dt_sec: dt }, mut a)
+        let f_idle = step_n(mut vj, m, 300u64)
+        assert f_idle.scene_a == id
+        assert f_idle.passage >= 1.0 && f_idle.passage < 65.0
+        assert f_idle.hand_roll == 0.0
+        assert f_idle.blackout == 0.0
+        assert approx(f_idle.mood_weights[0] + f_idle.mood_weights[1] + f_idle.mood_weights[2] + f_idle.mood_weights[3] + f_idle.mood_weights[4], 1.0, 0.002)
+
+        // Quiet Lounge passage keeps forward travel moving monotonically
+        vj.apply_input(VjInput { connected: 1u32, mood_request: 3u32, dt_sec: dt }, mut a)
+        let quiet_m = AudioMetrics { bpm_x10: 1200u32, audio_source: 2u32, bass: 0.04, mid: 0.03, high: 0.02, energy: 0.03 }
+        let fq0 = step_n(mut vj, quiet_m, 120u64)
+        let fq1 = step_n(mut vj, quiet_m, 60u64)
+        assert fq1.passage > fq0.passage
+
+        // A hold compresses squeeze and builds 4-beat drop_charge without jumping passage
+        let p_before_a = fq1.passage
+        vj.apply_input(VjInput { connected: 1u32, held: BTN_A, pressed: BTN_A, dt_sec: dt }, mut a)
+        let fa_down = step_n(mut vj, m, 15u64)
+        assert fa_down.squeeze > 0.35
+        assert (fa_down.fx_flags >> 24u32) > 0u32
+        assert fa_down.passage >= p_before_a
+        // Release A -> drop_flash/reveal activates, drop_direction is continuous in [-1, 1],
+        // and burst_palette stays in 0..8
+        vj.apply_input(VjInput { connected: 1u32, held: 0u32, released: BTN_A, dt_sec: dt }, mut a)
+        let fa_rel = step_n(mut vj, m, 2u64)
+        assert fa_rel.drop_flash > 0.0
+        assert fa_rel.drop_direction >= -1.0 && fa_rel.drop_direction <= 1.0
+        assert fa_rel.burst_palette <= 8u32
+        assert fa_rel.passage >= fa_down.passage
+
+        // B/X/Y voices activate surface, particle_accent (scatter), and coat envelopes
+        vj.apply_input(VjInput { connected: 1u32, held: BTN_B, pressed: BTN_B, dt_sec: dt }, mut a)
+        let _ = step_n(mut vj, m, 1u64)
+        vj.apply_input(VjInput { connected: 1u32, held: BTN_B, dt_sec: dt }, mut a)
+        let fb = step_n(mut vj, m, 3u64)
+        assert fb.surface > 0.0 && fb.surface_age > 0.0
+        vj.apply_input(VjInput { connected: 1u32, released: BTN_B, dt_sec: dt }, mut a)
+
+        vj.apply_input(VjInput { connected: 1u32, held: BTN_X, pressed: BTN_X, dt_sec: dt }, mut a)
+        let _ = step_n(mut vj, m, 1u64)
+        vj.apply_input(VjInput { connected: 1u32, held: BTN_X, dt_sec: dt }, mut a)
+        let fx = step_n(mut vj, m, 3u64)
+        assert fx.particle_accent > 0.0 && fx.scatter_age > 0.0
+        vj.apply_input(VjInput { connected: 1u32, released: BTN_X, dt_sec: dt }, mut a)
+
+        vj.apply_input(VjInput { connected: 1u32, held: BTN_Y, pressed: BTN_Y, dt_sec: dt }, mut a)
+        let _ = step_n(mut vj, m, 1u64)
+        vj.apply_input(VjInput { connected: 1u32, held: BTN_Y, dt_sec: dt }, mut a)
+        let fy = step_n(mut vj, m, 3u64)
+        assert fy.coat > 0.0 && fy.coat_age > 0.0
+        vj.apply_input(VjInput { connected: 1u32, released: BTN_Y, dt_sec: dt }, mut a)
+
+        // Analog LT gravity + RT bloom/pump stay bounded
+        vj.apply_input(VjInput { connected: 1u32, lt: 0.65, rt: 0.85, dt_sec: dt }, mut a)
+        let ftrig = step_n(mut vj, m, 20u64)
+        assert ftrig.gravity > 0.55 && ftrig.gravity <= 1.0
+        assert ftrig.bloom_gain > 1.7 && ftrig.bloom_gain <= 2.0
+        assert ftrig.particle_force <= 3.4
+        // Release triggers -> rebound/pump settle cleanly, blackout stays 0 after return
+        vj.apply_input(VjInput { connected: 1u32, lt: 0.0, rt: 0.0, dt_sec: dt }, mut a)
+        let frel = step_n(mut vj, m, 24u64)
+        assert approx(frel.gravity, 0.0, 0.03)
+        assert approx(frel.bloom_gain, 1.0, 0.03)
+        assert approx(frel.blackout, 0.0, 0.03)
+
+        // Right-stick hand_roll & zoom + L3 smooth recenter within 300 ms
+        vj.apply_input(VjInput { connected: 1u32, rx: 1.0, ry: 0.8, dt_sec: dt }, mut a)
+        let fstk = step_n(mut vj, m, 15u64)
+        assert fstk.hand_roll > 0.1
+        assert fstk.zoom > 1.3 && fstk.zoom <= 1.80
+        vj.apply_input(VjInput { connected: 1u32, held: BTN_L3, pressed: BTN_L3, dt_sec: dt }, mut a)
+        vj.apply_input(VjInput { connected: 1u32, released: BTN_L3, dt_sec: dt }, mut a)
+        let fr1 = step_n(mut vj, m, 1u64)
+        assert fr1.hand_roll > 0.05
+        let fr18 = step_n(mut vj, m, 17u64)
+        assert approx(fr18.hand_roll, 0.0, 0.03)
+        assert approx(fr18.zoom, 1.0, 0.03)
+
+        // Stacked FX preserve passage and strobe remains opt-in
+        let p_fx = fr18.passage
+        vj.apply_input(VjInput { connected: 1u32, flags: 4u32 | 8u32 | 256u32 | 512u32 | 1024u32, dt_sec: dt }, mut a)
+        let ffx = step_n(mut vj, m, 2u64)
+        assert ffx.passage >= p_fx
+        assert ((ffx.fx_flags >> 22u32) & 3u32) == 0u32
+        assert (ffx.fx_flags & 0xFu32) != 0u32
+
+        // Manual blackout toggle wins and suppresses rebound/pump
+        vj.apply_input(VjInput { connected: 1u32, toggle_blackout: 1u32, rt: 1.0, dt_sec: dt }, mut a)
+        let fbo = step_n(mut vj, m, 60u64)
+        assert fbo.blackout > 0.95
+        assert fbo.rebound == 0.0 && fbo.pump == 0.0
+
+        // Disconnect clears active pad modifiers safely
+        vj.apply_input(VjInput { connected: 0u32, rx: 1.0, ry: 1.0, lt: 1.0, rt: 1.0, dt_sec: dt }, mut a)
+        let fdc = step_n(mut vj, m, 20u64)
+        assert approx(fdc.bloom_gain, 1.0, 0.03)
+    }
+}
+
+test "released worlds 0..11 and Disco Ball 16 keep passage at zero" {
+    let m = AudioMetrics {}
+    for id in 0u32..17u32 {
+        if id >= 12u32 && id <= 15u32 {
+            continue
+        }
+        let vj = PerpetualVj.new()
+        vj.scene_a = id
+        vj.scene_b = id
+        vj.scene_morphing = false
+        let f = step_n(mut vj, m, 30u64)
+        assert f.passage == 0.0
+    }
+}

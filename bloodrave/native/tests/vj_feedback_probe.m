@@ -13,6 +13,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../vj_abi.h"
+#include "../vj_flight.h"
+static FlightState flight;
 #include "../vj_shaders_inc.h"
 
 enum { width = 192, height = 108, pixels = width * height };
@@ -72,12 +74,12 @@ static void reset_particles(id<MTLBuffer> particles) {
 
 static VjFrame music_frame(int pair, int stop, int step, bool isolate) {
     static const float energy[stops] = {0.40f, 0.55f, 0.70f, 0.85f, 1, 1.20f, 1.45f, 1.80f, 2.20f};
-    int mood = pair % 4;
+    int mood = pair % 5;
     VjFrame u = {
         .width = width, .height = height, .dt_sec = 1.f / 60, .time_sec = 5.35f, .cam_z = 11.23f,
-        .scene_a = pair / 4, .scene_b = pair / 4, .symmetry = 6, .palette_a = 3, .palette_b = 3,
+        .scene_a = pair / 5, .scene_b = pair / 5, .symmetry = 6, .palette_a = 3, .palette_b = 3,
         .zoom = 1, .bloom_gain = 1, .intensity = energy[stop], .feedback = 0.61f,
-        .input_level = 0.76f, .audio_mode = 1, .recording = 1
+        .input_level = 0.76f, .audio_mode = 1
     };
     u.mood_weights[mood] = 1;
     for (int j = 0; j < 32; ++j) u.pulse_hist[j] = (j % 5 == 0) ? 0.68f : 0.09f;
@@ -137,10 +139,10 @@ static VjFrame music_frame(int pair, int stop, int step, bool isolate) {
     }
     if (step == 19) u.blackout = u.invert_pulse = 1;
     if (step >= 20) {
-        u.scene_b = (u.scene_a + 1) % 12;
+        u.scene_b = (u.scene_a + 1) % VJ_WORLD_COUNT;
         u.scene_morph = 0.25f * (step - 19);
         u.mood_weights[mood] = 1.f - u.scene_morph;
-        u.mood_weights[(mood + 1) % 4] = u.scene_morph;
+        u.mood_weights[(mood + 1) % 5] = u.scene_morph;
         u.buildup = 0.45f;
     }
     return u;
@@ -155,7 +157,13 @@ static void draw(id<MTLCommandBuffer> commands, id<MTLRenderPipelineState> state
     pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> enc = [commands renderCommandEncoderWithDescriptor:pass];
-    if (state == scenes[0]) state = scenes[vj_scene_index(frame)];
+    if (state == scenes[0]) {
+        state = scenes[vj_scene_index(frame)];
+        if (frame->scene_a == VJ_FREEFALL || frame->scene_b == VJ_FREEFALL) {
+            FlightRig rig = flight_pose(&flight,frame);
+            [enc setFragmentBytes:&rig length:sizeof(rig) atIndex:2];
+        } else flight = (FlightState){0};
+    }
     [enc setRenderPipelineState:state];
     [enc setFragmentBytes:frame length:sizeof(*frame) atIndex:0];
     if (headroom > 0) [enc setFragmentBytes:&headroom length:sizeof(headroom) atIndex:1];
@@ -218,7 +226,7 @@ static bool flow_test(id<MTLCommandQueue> queue, id<MTLComputePipelineState> upd
         const int sustain = (hz == 60 ? 30 : 3) * hz;
         float tail = 0;
         for (int i = 0; i <= sustain + hz; ++i) @autoreleasepool {
-            VjFrame u = music_frame(17, 8, 8, false);
+            VjFrame u = music_frame(22, 8, 8, false);
             // Blood hands Metal at most 50 ms even through a stalled frame.
             u.dt_sec = i == sustain+3 ? .05f : 1.f/hz;
             if (i > sustain) tail += u.dt_sec;
@@ -333,13 +341,15 @@ static VjFrame input_frame(int i) {
 
 // Keep time, camera and audio fixed to isolate the effect of the two drop
 // signals. Blood tests own their timing. Retain feedback even between cases.
-enum { movingFrames = 800, phases = 64, cases = 12 * 4 };
+enum { movingFrames = 800, phases = 64, cases = VJ_WORLD_COUNT * 5 };
 static VjFrame drop_frame(int index) {
     int pair = index / phases, phase = index % phases;
+    // Regression: Cave, Jungle, phase 24 (frame 4408) hit a negative
+    // reflected trough at (73,77) on a4f7b087. Check *before* tone mapping.
     VjFrame u = input_frame(321);
-    u.scene_a = u.scene_b = pair / 4;
+    u.scene_a = u.scene_b = pair / 5;
     u.scene_morph = 0;
-    for (int j = 0; j < 4; ++j) u.mood_weights[j] = j == pair % 4;
+    for (int j = 0; j < 5; ++j) u.mood_weights[j] = j == pair % 5;
     u.dt_sec = 0.05f;
     if (phase == 20) u.fx_flags |= 26u << 24;
     if (phase == 21) u.drop_flash = 1;
@@ -378,15 +388,15 @@ static float broad_change(const uint8_t reference[pixels][4]) {
 // A missing hinge or a particle-only change must fail even at low energy.
 static bool check_strokes(id<MTLCommandQueue> queue, id<MTLRenderPipelineState> capture,
                           id<MTLTexture> __strong history[2], id<MTLTexture> recording) {
-    _Static_assert(sizeof(VjFrame) == 416, "Unexpected stage layout");
+    _Static_assert(sizeof(VjFrame) == 420, "Unexpected stage layout");
     MTLRegion region = MTLRegionMake2D(0, 0, width, height);
     memset(linearRGB, 0, sizeof(linearRGB));
     [history[0] replaceRegion:region mipmapLevel:0 withBytes:linearRGB bytesPerRow:width*8];
     float least[4] = {255,255,255,255}, worst = 0;
     bool visited[VJ_SCENE_PIPELINES] = {0};
-    for (int b = 0; b < 12; b++) {
+    for (int b = 0; b < VJ_WORLD_COUNT; b++) {
         for (int event = 0; event < 4; event++) @autoreleasepool {
-            VjFrame u = music_frame(4*b + b%4, 0, 8, false);
+            VjFrame u = music_frame(5*b + b%5, 0, 8, false);
             visited[vj_scene_index(&u)] = true;
             u.bloom_gain = 1.8f;
             visited[vj_scene_index(&u)] = true;
@@ -398,7 +408,7 @@ static bool check_strokes(id<MTLCommandQueue> queue, id<MTLRenderPipelineState> 
             }
             // Compare against the generic pipeline, then the solo pose,
             // then every incoming endpoint at the very same pose.
-            for (int a = -2; a < (event == 2 ? 12 : 0); a++) {
+            for (int a = b < VJ_ORIGINAL ? -2 : -1; a < (event == 2 ? VJ_WORLD_COUNT : 0); a++) {
                 u.scene_a = a < 0 ? b : a;
                 u.scene_morph = a < 0 ? 0 : 1;
                 unsigned idx = vj_scene_index(&u);
@@ -412,7 +422,7 @@ static bool check_strokes(id<MTLCommandQueue> queue, id<MTLRenderPipelineState> 
                 if (cb.status != MTLCommandBufferStatusCompleted ||
                     !check_linear(history[1], false, 65504)) return false;
                 [recording getBytes:clip bytesPerRow:width*4 fromRegion:region mipmapLevel:0];
-                if (a == -1) least[event] = fminf(least[event], broad_change(resting));
+                if (a == -1 && b < VJ_ORIGINAL) least[event] = fminf(least[event], broad_change(resting));
                 if (a < 0) memcpy(resting, clip, sizeof(clip));
                 else worst = fmaxf(worst, pixel_change(resting));
             }
@@ -422,12 +432,82 @@ static bool check_strokes(id<MTLCommandQueue> queue, id<MTLRenderPipelineState> 
         }
     }
     for (int i = 0; i < VJ_SCENE_PIPELINES; i++) if (!visited[i]) return false;
-    printf("12 local strokes at 0.40x. Minimum block changes /255 for hold, tap, peak, echo "
+    printf("23 worlds, 506 directed endpoints, 12 classic local strokes at 0.40x. Minimum block changes /255 for hold, tap, peak, echo "
            "%.4f %.4f %.4f %.4f. Worst incoming endpoint difference %.4f\n",
            least[0], least[1], least[2], least[3], worst);
     return least[0] > .1f && least[1] > .1f && least[2] > .1f && least[3] > .005f && worst < .5f;
 }
 
+
+// A queued switch must start from the final visible room. In this sequence
+// Neon Tunnel reverses away from Disco Ball at 23, then targets Freefall at
+// 65. The rig pipeline must still draw the same tunnel at zero coverage.
+static bool check_retarget(id<MTLCommandQueue> queue, id<MTLComputePipelineState> update,
+                           id<MTLRenderPipelineState> capture, id<MTLTexture> __strong history[2],
+                           id<MTLTexture> recording) {
+    static uint8_t reference[90][pixels][4];
+    MTLRegion region = MTLRegionMake2D(0, 0, width, height);
+    for (int trial = 0; trial < 3; ++trial) {
+        reset_particles(particles);
+        memset(linearRGB, 0, sizeof(linearRGB));
+        [history[0] replaceRegion:region mipmapLevel:0 withBytes:linearRGB bytesPerRow:width*8];
+        for (int j = 0; j < 90; ++j) @autoreleasepool {
+            VjFrame u = music_frame(5*15+2, 4, 5, false);
+            float t = (j-65)/60.f;
+            u.clock_sec = 4.850008f+t;
+            u.time_sec = 5.817112f+t;
+            u.passage = 5.0595975f+1.23f*t;
+            u.cam_z = 4.882616f+t;
+            u.cam_roll = .282504f;
+            u.palette_a = u.palette_b = 0;
+            u.zoom = 1.264f;
+            u.bloom_gain = 1.88f;
+            u.feedback = .51914f;
+            u.fx_flags = 2u<<16;
+            u.particle_accent = .66f;
+            u.scatter_age = fmaxf(0, .766667f+t);
+            u.scene_a = j < 23 || j >= 65 ? 15 : 16;
+            u.scene_b = j < 23 ? 16 : j < 65 ? 15 : VJ_FREEFALL;
+            u.scene_morph = j < 23 ? .288f+.141f*j/23 : j < 65 ? .571f+.429f*(j-23)/42 : t*t*.24f;
+            id<MTLTexture> prev = history[j&1], next = history[1-(j&1)];
+            id<MTLCommandBuffer> cb = [queue commandBuffer];
+            advance(cb, update, prev, u);
+            draw(cb, scenes[0], prev, next, &u, 0, true);
+            draw(cb, capture, next, recording, &u, 0, false);
+            [cb commit];
+            [cb waitUntilCompleted];
+            if (cb.status != MTLCommandBufferStatusCompleted || !check_linear(next, false, 65504)) return false;
+            [recording getBytes:clip bytesPerRow:width*4 fromRegion:region mipmapLevel:0];
+            if (!trial) memcpy(reference[j], clip, sizeof(clip));
+            else if (memcmp(clip, reference[j], sizeof(clip))) {
+                fprintf(stderr,"Neon Tunnel retarget changed between runs at frame %d\n",j);
+                return false;
+            }
+            if (j == 65 && !trial) {
+                // Reuse the exact same history and particles, without stepping
+                // the rig or replacing the next frame in the feedback chain.
+                VjFrame solo = u;
+                solo.scene_b = solo.scene_a;
+                id<MTLTexture> tunnel = target(queue.device, MTLPixelFormatRGBA16Float);
+                id<MTLCommandBuffer> control = [queue commandBuffer];
+                draw(control, scenes[vj_scene_index(&solo)], prev, tunnel, &solo, 0, true);
+                draw(control, capture, tunnel, recording, &solo, 0, false);
+                [control commit];
+                [control waitUntilCompleted];
+                if (control.status != MTLCommandBufferStatusCompleted) return false;
+                [recording getBytes:clip bytesPerRow:width*4 fromRegion:region mipmapLevel:0];
+                float delta = pixel_change(reference[j]);
+                if (delta > .001f) {
+                    fprintf(stderr,"Freefall changed Neon Tunnel at zero weight by %.6f/255 at frame 65\n", delta);
+                    return false;
+                }
+                printf("Neon Tunnel at frame 65 vs solo, mean RGB difference %.7f/255\n", delta);
+            }
+        }
+    }
+    puts("Neon Tunnel reversal at 23 and Freefall retarget at 65 matched in three 90-frame captures");
+    return true;
+}
 
 int main(void) {
     @autoreleasepool {
@@ -460,6 +540,7 @@ int main(void) {
         if (!particles || !baseline) return 2;
         static _Float16 reference[pixels][4];
         int minLit = pixels, maxLit = 0;
+        int minMaterial = pixels, maxMaterial = 0, maxMaterialShadow = 0;
         int minLocal = pixels, maxLocal = 0, maxShadow = 0;
         float minLightAttack = 255, minLightHold = 255, minSurfaceGap = 255;
         enum { start = movingFrames + cases * phases, sweep = start + cases * fixed, tactile = sweep + cases * stops * samples,
@@ -471,6 +552,7 @@ int main(void) {
         float onset[4] = {255,255,255,255}, held[4] = {255,255,255,255}, separation = 255;
         float minChange[fixed] = {0}, earlyRoll = 0, minRatio = INFINITY;
         for (int j = 1; j < fixed; ++j) minChange[j] = 255;
+        int arcCount = 0, maxRelocated = 0;
         float minPress = 255, minTap = 255, minHold = 255, minRelease = 255, minDifference = 255, maxTail = 0;
         for (int i = 0; i < end; ++i) @autoreleasepool {
             id<MTLTexture> prev = history[i & 1], current = history[1 - (i & 1)];
@@ -554,28 +636,62 @@ int main(void) {
                 return 2;
             }
             bool black = u.blackout == 1 || u.audio_source == 3;
-            if (!check_linear(current, black, 65504)) return 1;
+            if (!check_linear(current, black, 65504)) {
+                fprintf(stderr, "Invalid scene at frame %d, %u to %u\n",i,u.scene_a,u.scene_b);
+                return 1;
+            }
             if (i >= tactile) {
                 int j = (i - tactile) % trials;
                 if (j == 1) memcpy(reference, linearRGB, sizeof(reference));
                 if (j == 4 || j == 8) {
-                    // Only these three worlds replace part of the scene light
-                    // with local illumination and cast shadows. Keep the strict
-                    // additive-only test for all other particle treatments.
+                    // Freefall extends existing roll arcs from the gloves and boots.
+                    // A luminous tip may move. No change to the stricter
+                    // additive-only rule in the other 14 worlds.
                     bool lighting = u.scene_a == 0 || u.scene_a == 4 || u.scene_a == 8;
+                    bool material = u.scene_a >= 17 && u.scene_a <= 21;
+                    bool arcs = u.scene_a == VJ_FREEFALL;
                     int lit = 0, shadow = 0;
+                    float net = 0;
+                    FlightState frozen = {0};
+                    FlightRig pose = {0};
+                    if (arcs) pose=flight_pose(&frozen,&u);
                     for (int k=0; k<pixels; ++k) {
                         float delta = 0, darkest = 0;
                         for (int c=0; c<3; ++c) {
                             float gain = (float)linearRGB[k][c] - (float)reference[k][c];
                             darkest = fminf(darkest, gain);
-                            if (!lighting && gain < 0) { fprintf(stderr, "X dimmed the stage at frame %d\n", i); return 1; }
+                            net += gain;
+                            if (!material && !lighting && !arcs && gain < 0) { fprintf(stderr, "X dimmed the stage at frame %d\n", i); return 1; }
                             delta = fmaxf(delta, gain);
+                        }
+                        if (arcs && darkest < 0) {
+                            simd_float2 point={(k%width+.5f-width*.5f)/height, (.5f*height-k/width-.5f)/height};
+                            float distance=INFINITY;
+                            for(int b=0;b<4;b++)
+                                distance=fminf(distance,simd_length(point-pose.tip[b].xy));
+                            if (distance > .18f) {
+                                fprintf(stderr, "Freefall dimmed away from arc at frame %d, distance %f\n",i,distance);
+                                return 1;
+                            }
                         }
                         lit += delta > .01f;
                         shadow += darkest < -.01f;
                     }
-                    if (lighting) {
+                    if (u.scene_a == VJ_FREEFALL) {
+                        // Short electric arcs and reflected gauntlet light.
+                        if (net <= 0 || lit < 24 || lit > pixels/2 || shadow > pixels/100) return 1;
+                        arcCount++;
+                        if (shadow > maxRelocated) maxRelocated=shadow;
+                    } else if (material) {
+                        if (lit < minMaterial) minMaterial = lit;
+                        if (lit > maxMaterial) maxMaterial = lit;
+                        if (shadow > maxMaterialShadow) maxMaterialShadow = shadow;
+                        if (net <= 0 || lit < pixels/100 || lit >= pixels*95/100 || shadow > pixels/10) {
+                            fprintf(stderr, "X surface light out of bounds for %u, frame %d. Lit %d, shadow %d, net %.2f\n",
+                                    u.scene_a, i, lit, shadow, net);
+                            return 1;
+                        }
+                    } else if (lighting) {
                         if (lit < minLocal) minLocal = lit;
                         if (lit > maxLocal) maxLocal = lit;
                         if (shadow > maxShadow) maxShadow = shadow;
@@ -649,7 +765,7 @@ int main(void) {
             }
             if (phase == phases - 1) maxTail = fmaxf(maxTail, pixel_change(resting));
         }
-        printf("48 pairs, minimum mean absolute RGB changes out of 255: press %.3f, tap %.3f, "
+        printf("115 pairs, minimum mean absolute RGB changes out of 255: press %.3f, tap %.3f, "
                "hold %.3f, release %.3f, tap vs release %.3f. Worst recovery %.3f\n",
                minPress, minTap, minHold, minRelease, minDifference, maxTail);
         if (minPress < 0.1f || minTap < 1 || minHold < 1 || minRelease < 1 || minDifference < 1 || maxTail > 1)
@@ -664,7 +780,11 @@ int main(void) {
         printf(", hold");
         for (int j=0; j<4; ++j) printf(" %.3f", held[j]);
         printf(", pairwise attack %.3f\n",separation);
-        printf("Nine particle-only worlds, X localized gain >0.01 in %d to %d / %d pixels, no dimming\n",minLit,maxLit,pixels);
+        printf("Five material worlds, X light >0.01 in %d to %d / %d pixels, shadow max %d, positive net light\n",
+               minMaterial,maxMaterial,pixels,maxMaterialShadow);
+        printf("Freefall %d matched X attack/hold frames. Peak moved arc pixels %d, no loss outside glove and boot neighborhoods.\n",arcCount,maxRelocated);
+        if (arcCount != 2 * (cases / VJ_WORLD_COUNT) * stops) return 1;
+        printf("14 particle-only worlds, X localized gain >0.01 in %d to %d / %d pixels, no dimming\n",minLit,maxLit,pixels);
         printf("Jelly/Tunnel/Laser light >0.01 in %d to %d / %d pixels, local shadow max %d. "
                "Minimum block change at attack %.3f, hold %.3f. Min RGB difference from B %.3f\n",
                minLocal,maxLocal,pixels,maxShadow,minLightAttack,minLightHold,minSurfaceGap);
@@ -680,7 +800,7 @@ int main(void) {
             memset(linearRGB, 0, sizeof(linearRGB));
             [history[0] replaceRegion:region mipmapLevel:0 withBytes:linearRGB bytesPerRow:width*8];
             for (int j=0; j<90; ++j) @autoreleasepool {
-                VjFrame u = music_frame(paths[src]*4+dst, 8, 8, false);
+                VjFrame u = music_frame(paths[src]*5+dst, 8, 8, false);
                 u.time_sec += j*u.dt_sec;
                 u.cam_z += .04f*j;
                 u.scene_b = paths[dst];
@@ -781,6 +901,7 @@ int main(void) {
             fprintf(stderr, "Local drop or transition endpoint failed\n");
             return 1;
         }
+        if (!check_retarget(queue, update, capture, history, recording)) return 1;
         if (!flow_test(queue, update, scene, history)) {
             fprintf(stderr, "X flow continuity or sustained feedback failed\n");
             return 1;

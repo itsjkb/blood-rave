@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.5.0 · Signature worlds
+
+- Play 23 worlds. The first twelve keep their direct keys. Use the H panel to jump anywhere or step left from Tunnel for Freefall.
+- Fly through Neon Corridor, Neon Grid, Neon Orbital Cave and Neon Tunnel. Sweep the floor with the reflections from Disco Ball.
+- Play the bridge in Suspension, metallic waves in Ferrotide, swinging weights in Pendulum, reflected stairs in Stepwell and the stylus in Groove.
+- In Freefall, hold A to tuck, release for a dive and use X to draw arcs at the gloves and boots. The astronaut keeps moving during mood changes.
+- Choose a palette with P and a color spread with C. Rainbow places different colors on different surfaces in one shot.
+- Fixed inconsistent frames when a Neon Tunnel transition reverses and immediately heads into Freefall.
+
+### Mood shortcuts for v2.4 players
+
+Beach takes the second position. The D-pad still changes mood with up and down. This minor milestone changes three keyboard shortcuts.
+
+| Mood | v2.4 | v2.5 |
+|---|---|---|
+| Jungle | Shift+1 | Shift+1 |
+| Beach | — | Shift+2 |
+| Lounge | Shift+2 | Shift+3 |
+| Club | Shift+3 | Shift+4 |
+| Warehouse | Shift+4 | Shift+5 |
+
 ## [2.4.0] — 2026-12-29
 
 ### World-specific drops

@@ -11,9 +11,9 @@
   <a href="#troubleshooting">Troubleshooting</a>
 </p>
 
-![Eclipse in Berghain Industrial, a glowing red octagonal rim surrounded by particles in deep black space](docs/screenshots/eclipse.jpg)
+![Eclipse in Warehouse, a glowing red octagonal rim surrounded by particles in deep black space](docs/screenshots/eclipse.jpg)
 
-<p align="center"><strong>12 worlds &nbsp; · &nbsp; 4 moods &nbsp; · &nbsp; 9 energy levels &nbsp; · &nbsp; 8 palettes</strong></p>
+<p align="center"><strong>23 worlds &nbsp; · &nbsp; 5 moods &nbsp; · &nbsp; 9 energy levels &nbsp; · &nbsp; 8 palettes</strong></p>
 
 Play music on your Mac and watch **Auto-VJ** move through sound-reactive 3D worlds. Take over with an Xbox controller or keyboard to steer the camera, layer effects and time a blackout to the drop. Press <kbd>0</kbd> to hand the set back to Auto-VJ.
 
@@ -31,9 +31,11 @@ blood check && blood test && blood lint && blood build -o ./bloodrave
 
 1. **Play a track.** Allow your terminal to capture system audio if macOS prompts you. Press <kbd>H</kbd> to see the active [audio source](#audio).
 2. **Choose a display.** Move the window to your screen or TV and press <kbd>F</kbd> for fullscreen. Blood Rave uses HDR via EDR where available and falls back to SDR.
-3. **Try the controls.** Press <kbd>9</kbd> for Laser, then <kbd>Shift</kbd> + <kbd>3</kbd> for Vegas Club. Tap <kbd>Space</kbd> for a drop, or hold for up to four beats and release on the kick for a stronger hit.
+3. **Try the controls.** Press <kbd>9</kbd> for Laser, then <kbd>Shift</kbd> + <kbd>4</kbd> for Club. Tap <kbd>Space</kbd> for a drop, or hold for up to four beats and release on the kick for a stronger hit.
 
-The app starts windowed in Tulum Jungle at 1.00× energy with Auto-VJ on and the panel hidden. The display stays awake during playback. The fullscreen cursor hides after two seconds of inactivity.
+**Try Freefall.** Press <kbd>H</kbd> and select **Freefall** in the second row of worlds, then press <kbd>H</kbd> again. Hold <kbd>Space</kbd> for four beats and release to dive. Press <kbd>S</kbd> for arcs at the gloves and boots. On Xbox, use **A** for the dive and **X** for the arcs.
+
+The app starts windowed in Jungle at 1.00× energy with Auto-VJ on and the panel hidden. The display stays awake during playback. The fullscreen cursor hides after two seconds of inactivity.
 
 An optional invitation appears once. Start playing to dismiss it, or wait eight seconds. Press **G** or hold **Menu**, release it and select **Learn the gestures** with **A** to learn or replay at any time.
 
@@ -57,50 +59,54 @@ A **world** sets the geometry. A **mood** changes how it moves and catches the l
   <tr>
     <td width="50%">
       <a href="docs/screenshots/jelly.jpg"><img src="docs/screenshots/jelly.jpg" alt="A translucent green jellyfish trails glowing filaments through a field of jade and amber orbs"></a><br>
-      <strong>Tulum Jungle · Jelly</strong><br>
+      <strong>Jungle · Jelly</strong><br>
       <kbd>5</kbd> then <kbd>Shift</kbd> + <kbd>1</kbd>
     </td>
     <td width="50%">
       <a href="docs/screenshots/nebula.jpg"><img src="docs/screenshots/nebula.jpg" alt="Soft copper and violet ribbons swirl into the dark center of Nebula"></a><br>
-      <strong>Velvet Lounge · Nebula</strong><br>
-      <kbd>7</kbd> then <kbd>Shift</kbd> + <kbd>2</kbd>
+      <strong>Lounge · Nebula</strong><br>
+      <kbd>7</kbd> then <kbd>Shift</kbd> + <kbd>3</kbd>
     </td>
   </tr>
   <tr>
     <td>
       <a href="docs/screenshots/laser.jpg"><img src="docs/screenshots/laser.jpg" alt="Cyan beams fan up through magenta arches and sparks in Laser"></a><br>
-      <strong>Vegas Club · Laser</strong><br>
-      <kbd>9</kbd> then <kbd>Shift</kbd> + <kbd>3</kbd>
+      <strong>Club · Laser</strong><br>
+      <kbd>9</kbd> then <kbd>Shift</kbd> + <kbd>4</kbd>
     </td>
     <td>
       <a href="docs/screenshots/circuit.jpg"><img src="docs/screenshots/circuit.jpg" alt="Red light traces a corridor of black geometric panels in Circuit"></a><br>
-      <strong>Berghain Industrial · Circuit</strong><br>
-      <kbd>-</kbd> then <kbd>Shift</kbd> + <kbd>4</kbd>
+      <strong>Warehouse · Circuit</strong><br>
+      <kbd>-</kbd> then <kbd>Shift</kbd> + <kbd>5</kbd>
     </td>
   </tr>
 </table>
 
-*Screenshots captured offscreen from the Metal renderer with simulated audio. The opening image shows Eclipse in Berghain Industrial.*
+*Earlier build screenshots captured offscreen from the Metal renderer with simulated audio. The opening image shows Eclipse in Warehouse.*
+
+Beach takes the second slot in v2.5. If you used the v2.4 shortcuts for Lounge, Club or Warehouse, move up one number.
 
 On the D-pad, **up** advances through these moods in order. **Down** goes back. Both directions wrap.
 
 | Mood | Keyboard | Look | Camera | Beat response |
 |---|---|---|---|---|
-| **Tulum Jungle** (default) | `Shift+1` | Jade and amber, branching organic pulses | 0.65× | 0.75× |
-| **Velvet Lounge** | `Shift+2` | Plum and copper, soft haze, long trails | 0.35× | 0.45× |
-| **Vegas Club** | `Shift+3` | Cyan and magenta, rising laser fans, wide drops | 1.15× | 1.20× |
-| **Berghain Industrial** | `Shift+4` | Steel and black, red slits, tight kick-driven geometry | 0.85× | 1.10× |
+| **Jungle** (default) | `Shift+1` | Lush emerald foliage and lime-green pulses | 0.65× | 0.75× |
+| **Beach** | `Shift+2` | Coral sunset, warm gold reflections and a gentle swell | 0.55× | 0.60× |
+| **Lounge** | `Shift+3` | Plum and copper, soft haze, long trails | 0.35× | 0.45× |
+| **Club** | `Shift+4` | Cyan and magenta, rising laser fans, wide drops | 1.15× | 1.20× |
+| **Warehouse** | `Shift+5` | Black steel, blood-red slits, tight kick-driven geometry | 0.85× | 1.10× |
 
 A mood change blends over four beats (2 s without a tempo). Choosing another mood mid-blend continues from the current look. It keeps your world, palette, FX, recording and Auto/manual state.
 
-Auto-VJ stays in the chosen mood and favors these worlds, while still visiting the others:
+Auto-VJ chooses from the current mood’s favorites three times out of four on average. The remaining choices can reach any other world, including Freefall.
 
 | Mood | Favored worlds |
 |---|---|
-| Jungle | Coral, Mycelia, Jelly, Flux |
-| Lounge | Nebula, Vortex, Jelly, Eclipse |
-| Club | Laser, Tunnel, Fractal, Vortex |
-| Industrial | Circuit, Lattice, Eclipse, Tunnel |
+| Jungle | Coral, Mycelia, Jelly, Flux, Neon Orbital Cave, Disco Ball, Stepwell, Ferrotide |
+| Beach | Coral, Flux, Eclipse, Jelly, Neon Orbital Cave, Neon Grid, Suspension, Groove |
+| Lounge | Nebula, Vortex, Jelly, Eclipse, Disco Ball, Neon Orbital Cave, Pendulum, Stepwell |
+| Club | Laser, Tunnel, Fractal, Vortex, Neon Grid, Disco Ball, Suspension, Groove |
+| Warehouse | Circuit, Lattice, Eclipse, Tunnel, Neon Corridor, Neon Tunnel, Ferrotide, Pendulum, Suspension |
 
 ## Energy
 
@@ -118,7 +124,7 @@ Stops: **0.40 · 0.55 · 0.70 · 0.85 · 1.00 · 1.20 · 1.45 · 1.80 · 2.20×*
 
 Tap **A**, **Space** or the stage. With a steady pulse, releasing on a beat pushes the camera forward. Try halfway between beats for a sideways sweep. When the tempo is unclear, the drop follows your release freely. Every hit starts immediately.
 
-Try the same four-beat hold in different worlds. In **Lattice** (`3`) the bend travels down the grid. In **Coral** (`6`) the pores open from bottom to top. In **Flux** (`=`) two crests cross and roll back. Change worlds mid-hold to see both shapes move on one release. The [motion guide](DESIGN.md#what-moves-on-a) covers all twelve.
+Try the same four-beat hold in different worlds. In **Lattice** (`3`) the bend travels down the grid. In **Coral** (`6`) the pores open from bottom to top. In **Flux** (`=`) two crests cross and roll back. Change worlds mid-hold to see both shapes move on one release. The [motion guide](DESIGN.md#what-moves-on-a) covers all 23 worlds.
 
 Try eight quick taps, then give the next hit some room. One tap per beat stays strong. Rapid taps gradually get smaller, and four beats of space bring the full impact back. You can spend that time holding a charge. With no tempo, a full charge takes two seconds.
 
@@ -196,7 +202,7 @@ The old X modifier and L3+X / L3+B shortcuts are retired. Use A if Guide is rese
 
 ## Keyboard and mouse
 
-World keys follow this order.
+The first twelve worlds have direct keys. For the full set use **H** and click a world, or step through the list with the arrow keys, brackets or D-pad left/right. Previous from Tunnel wraps to Freefall. Next from Freefall returns to Tunnel.
 
 | Key | World | Key | World | Key | World |
 |---|---|---|---|---|---|
@@ -204,6 +210,14 @@ World keys follow this order.
 | `2` | Fractal | `6` | Coral | `-` | Circuit |
 | `3` | Lattice | `7` | Nebula | `=` | Flux |
 | `4` | Vortex | `8` | Mycelia | <kbd>&#92;</kbd> | Eclipse |
+
+| Number | Additional worlds in panel order |
+|---|---|
+| 13–17 | Neon Corridor, Neon Grid, Neon Orbital Cave, Neon Tunnel, Disco Ball |
+| 18–22 | Suspension, Ferrotide, Pendulum, Stepwell, Groove |
+| 23 | Freefall |
+
+**P** chooses the palette. **C** cycles through one, two or three related colors and Rainbow. Try Rainbow on the bridge in Suspension to see different lights at the same time. Changing mood preserves your choices.
 
 ### Performance keys
 
@@ -215,7 +229,7 @@ World keys follow this order.
 | `O` | Open or close settings |
 | `D` / `S` / `A` | Surface pulse / pearly trails / temporary color |
 | `R` | Start / stop recording |
-| `Shift+1` – `Shift+4` | Jungle / Lounge / Club / Industrial |
+| `Shift+1` – `Shift+5` | Jungle / Beach / Lounge / Club / Warehouse |
 | `1`–`9`, `-`, `=`, `\` | Jump to worlds 1–12 (manual) |
 | `←` `→` or `[` `]` | Previous / next world (manual) |
 | `0` | Resume Auto-VJ |
@@ -277,7 +291,7 @@ Run the app from the `bloodrave/` directory. Clips are saved relative to the cur
 
 ## Performance settings
 
-The Metal renderer draws raymarched worlds with 16,384 sound-reactive particles and a separate pool of up to 1,024 short trails for X. See the [visual design notes](DESIGN.md) for the lighting and movement of each mood.
+The Metal renderer combines raymarched and analytic scenes with 16,384 sound-reactive particles and a separate pool of up to 1,024 short trails for X. See the [visual design notes](DESIGN.md) for the lighting and movement of each mood.
 
 | Variable | Effect |
 |---|---|
@@ -303,13 +317,13 @@ For the five-minute 4K60 benchmark commands, see [`bloodrave/native/VALIDATION.m
 
 ## Verification status
 
-Build, tests and offscreen GPU renders were checked on an Apple M4. The physical Xbox pad, 98-inch HDR TV, a recorded clip's audio sync and M5 4K60 pacing are **not yet verified**. See the [validation log](bloodrave/native/VALIDATION.md).
+Build, tests and offscreen GPU renders were checked on an Apple M4. Ferrotide blending into Jelly can exceed the 60 Hz frame budget with stacked effects. Fine road detail in Suspension can still shimmer in motion. The physical Xbox pad, 98-inch HDR TV, a recorded clip's audio sync and M5 4K60 pacing are **not yet verified**. See the [validation log](bloodrave/native/VALIDATION.md).
 
 ## Releases
 
 [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md)
 
-The [v2.3.0 controller migration](CHANGELOG.md#controller-changes-for-v22-players) is a one-time exception to the major-version rule.
+For binding changes, see the [v2.3 controller migration](CHANGELOG.md#controller-changes-for-v22-players) and [v2.5 mood shortcuts](CHANGELOG.md#mood-shortcuts-for-v24-players).
 
 Blood Rave uses [Semantic Versioning](https://semver.org/) from 1.0.0 onward. The version in [package.blood](bloodrave/package.blood) is the application version. The Blood toolchain has its own version.
 

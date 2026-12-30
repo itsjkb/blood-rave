@@ -55,7 +55,7 @@ Drive `apply_input` then `step` with a 40-sample beat. Test 100, 120, 128 and 14
 
 Use the same audio, initial particles, camera, world, mood, palette and energy on both sides. Compare eight frames before and eight from release. Report luminance, absolute per-frame RGB motion and the tail separately. Count pairs below 1.25× luminance as a diagnostic. The earlier audit counted 14 of 48 under its own fixture. Compare GPU time with the same internal and output sizes. Keep offscreen, synthetic and physical evidence separate.
 
-Run the retained-feedback probe for all twelve worlds, four moods and nine energy stops. Check clean capture and matching stage output with identical performance inputs while varying only assistance.
+Run the retained-feedback probe for all 23 worlds, five moods and nine energy stops. Check clean capture and matching stage output with identical performance inputs while varying only assistance.
 
 ## Local preview guide
 

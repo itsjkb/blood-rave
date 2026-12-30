@@ -268,6 +268,37 @@ int main(void) {
             }
             checkFeedback(view);
         }
+        const int keys[] = {18,19,20,21,23};
+        for (int i=0; i<5; ++i) {
+            NSString *s = [NSString stringWithFormat:@"%d",i+1];
+            [stage keyDown:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagShift
+                timestamp:0 windowNumber:0 context:nil characters:s charactersIgnoringModifiers:s isARepeat:NO keyCode:keys[i]]];
+            VjInput next=[stage takePendingInput];
+            assert(next.mood_request==i+1 && next.scene_key==UINT32_MAX);
+        }
+        puts("Shift+1..5 selects each mood and leaves world unchanged");
+        build_hud_overlay(stage);
+        NSArray *names = @[@"Tunnel", @"Fractal", @"Lattice", @"Vortex", @"Jelly", @"Coral", @"Nebula", @"Mycelia", @"Laser", @"Circuit", @"Flux", @"Eclipse", @"Neon Corridor", @"Neon Grid", @"Neon Orbital Cave", @"Neon Tunnel", @"Disco Ball", @"Suspension", @"Ferrotide", @"Pendulum", @"Stepwell", @"Groove", @"Freefall"];
+        for (int scale=1; scale<=2; ++scale) {
+            stage.frame = NSMakeRect(0,0,1920*scale,1080*scale);
+            NSRect boxes[VJ_WORLD_COUNT];
+            for (int i=0; i<VJ_WORLD_COUNT; i++) {
+                NSButton *button = g_vj.sceneBtns[i];
+                assert([button.title hasSuffix:names[i]]);
+                assert([NSApp sendAction:button.action to:button.target from:button]);
+                assert([stage takePendingInput].scene_key == i+1);
+                VjFrame f = {.hud_visible=1, .scene_a=i, .scene_b=i};
+                g_vj.lastHudUpdate = 0;
+                update_hud_text(&f);
+                assert([g_vj.sceneLabel.stringValue.uppercaseString containsString:[names[i] uppercaseString]]);
+                [stage layoutSubtreeIfNeeded];
+                boxes[i] = [button convertRect:button.bounds toView:stage];
+                assert(NSContainsRect(stage.bounds, boxes[i]) && !button.isHiddenOrHasHiddenAncestor);
+                assert(NSWidth(boxes[i]) >= button.intrinsicContentSize.width-1.);
+                for (int j=0; j<i; ++j) assert(!NSIntersectsRect(boxes[i], boxes[j]));
+            }
+        }
+        puts("23 H buttons, targets, labels and geometry at 1080p and 4K passed");
         puts("AppKit key routing, private invitation, click targets, 1080p/4K feedback, panels, button fade, cancellation, offsets and bounds passed");
     }
 }
