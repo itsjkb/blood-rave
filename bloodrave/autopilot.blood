@@ -157,6 +157,7 @@ pub struct VjFrame {
 }
 
 pub struct PerpetualVj {
+    pub favorites: VjFavorites = VjFavorites {}
     pub practice: Practice = Practice {}
     pub time_sec: f32 = 0.0
     pub director: Director = Director {}
@@ -937,7 +938,9 @@ pub fn PerpetualVj.apply_input(mut vj: PerpetualVj, input: VjInput, mut audio: A
     // A spread chord consumes its bumper until that physical press ends.
     // Retire it before routing fresh edges, even on a release + re-press.
     vj.touch.spread_bumpers &= inp.held & ~inp.pressed
+    vj.favorites.write = 0u32
     route_guidance(mut vj, mut inp, mut audio)
+    vj.favorites.click = 0u32
     let valid = inp.connected != 0u32 && vj.pad_connected_prev
     let ready = if valid { FACES & ~vj.pad_stale_held_mask } else { 0u32 }
     let cancel = (inp.flags & DROP_CANCEL) != 0u32 || (vj.pad_connected_prev && !valid)

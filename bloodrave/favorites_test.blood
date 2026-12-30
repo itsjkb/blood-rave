@@ -1,0 +1,285 @@
+namespace bloodrave
+
+priv fn fixture_look() -> VjLook {
+    VjLook { world: 23u32, mood: 4u32, palette: 7u32, spread: 3u32, energy: 1.3675,
+             mirror: 2u32, kaleido: 3u32, tile: 2u32, warp: 3u32, edge: 1u32 }
+}
+
+priv fn check_look(v: PerpetualVj, k: VjLook) {
+    let target = snapshot_look(v)
+    assert target.world == k.world && target.mood == k.mood
+    assert target.palette == k.palette && target.spread == k.spread
+    assert target.energy == k.energy && target.edge == k.edge
+    assert target.mirror == k.mirror && target.kaleido == k.kaleido
+    assert target.warp == k.warp && target.tile == k.tile
+}
+
+priv fn panel_tap(mut v: PerpetualVj, button: u32, held: u32) {
+    rehearsal(mut v, VjInput { connected: 1u32, held, pressed: button, released: button }, 0.0)
+}
+
+priv fn open_looks(mut v: PerpetualVj) {
+    rehearsal(mut v, VjInput { connected: 1u32 }, 0.0)
+    center_hold(mut v, BTN_MENU, 27u64)
+    rehearsal(mut v, VjInput { connected: 1u32, released: BTN_MENU }, 0.0)
+    panel_tap(mut v, BTN_UP, 0u32)
+    assert v.touch.panel == 2u32 && v.touch.row == 5u32
+    panel_tap(mut v, BTN_A, 0u32)
+    assert v.touch.panel == FAVORITES && !v.manual_hit && v.drop_sources == 0u32
+}
+
+test "favorites controller save mid-blend freezes all destinations and preserves Auto through cancellation" {
+    let v = PerpetualVj.new()
+    open_looks(mut v)
+    let k = fixture_look()
+    begin_scene_morph(mut v, 2u32)
+    begin_palette_morph(mut v, 1u32, 2.5)
+    begin_scene_morph(mut v, k.world - 1u32)
+    begin_palette_morph(mut v, k.palette, 2.5)
+    v.fx_mirror = k.mirror
+    v.fx_kaleido = k.kaleido
+    v.fx_tile = k.tile
+    v.fx_warp = k.warp
+    v.fx_edge = k.edge
+    request_mood(mut v, k.mood)
+    set_energy_target(mut v, k.energy)
+    v.color_spread = k.spread
+    v.fx_strobe = 2u32
+    assert v.has_scene_pending && v.has_palette_pending
+    panel_tap(mut v, BTN_LEFT, 0u32)
+    assert v.favorites.page == 1u32 && v.favorites.write == 0u32
+    assert v.auto_vj && v.favorites.preview.energy == k.energy
+    // The live performer can change everything during comparison.
+    v.color_spread = 0u32
+    clear_all_fx(mut v)
+    request_mood(mut v, 0u32)
+    begin_scene_morph(mut v, 4u32)
+    begin_palette_morph(mut v, 2u32, 2.5)
+    panel_tap(mut v, BTN_RB, 0u32)
+    panel_tap(mut v, BTN_RIGHT, 0u32)
+    assert v.favorites.write == 1u32 && v.favorites.result == 1u32 && v.auto_vj
+    panel_tap(mut v, BTN_LEFT, 0u32)
+    assert v.favorites.preview.world == 5u32 && v.favorites.write == 0u32
+    panel_tap(mut v, BTN_DOWN, 0u32)
+    assert v.favorites.page == 2u32
+    panel_tap(mut v, BTN_LEFT, 0u32)
+    assert v.auto_vj && v.favorites.page == 0u32
+    panel_tap(mut v, BTN_RIGHT, 0u32)
+    assert !v.auto_vj && v.touch.panel == 0u32 && v.fx_strobe == 0u32 && !v.manual_hit
+    check_look(v, k)
+    for _j in 0..440u64 { rehearsal(mut v, VjInput { connected: 1u32 }, 0.0) }
+    assert v.scene_a == 22u32 && v.palette_a == 7u32 && !v.auto_vj && v.auto_blend == 0.0
+    let old_z = v.cam_z
+    panel_tap(mut v, BTN_VIEW, 0u32)
+    assert v.auto_vj && v.auto_blend < 0.1 && v.cam_z >= old_z && v.scene_a == 22u32
+    for _j in 0..32u64 { rehearsal(mut v, VjInput { connected: 1u32 }, 0.0) }
+    assert v.auto_blend == 1.0
+    check_look(v, k)
+}
+
+test "favorites controller replacement and removal require a new direction, all four voices stay live" {
+    let v = PerpetualVj.new()
+    v.favorites.slots[3] = fixture_look()
+    open_looks(mut v)
+    panel_tap(mut v, BTN_UP, 0u32)
+    assert v.favorites.slot == 3u32
+    rehearsal(mut v, VjInput { connected: 1u32, pressed: BTN_LEFT, held: BTN_LEFT }, 0.0)
+    rehearsal(mut v, VjInput { connected: 1u32, pressed: FACES, held: BTN_LEFT | FACES }, 0.0)
+    assert v.touch.pressed == FACES && v.drop_sources != 0u32
+    for _j in 0..31u64 { rehearsal(mut v, VjInput { connected: 1u32, held: BTN_LEFT | FACES }, 0.0) }
+    assert v.favorites.page == 1u32 && v.favorites.write == 0u32 && v.favorites.slots[3].world == 23u32
+    rehearsal(mut v, VjInput { connected: 1u32, held: FACES, released: BTN_LEFT }, 0.0)
+    panel_tap(mut v, BTN_RIGHT, FACES)
+    assert v.favorites.write == 1u32 && v.favorites.slots[3].world == 1u32
+    panel_tap(mut v, BTN_LEFT, FACES)
+    panel_tap(mut v, BTN_DOWN, FACES)
+    rehearsal(mut v, VjInput { connected: 1u32, released: FACES }, 0.0)
+    assert v.manual_hit && v.favorites.page == 2u32 && v.favorites.write == 0u32
+    panel_tap(mut v, BTN_RIGHT, 0u32)
+    assert !v.manual_hit && v.favorites.write == 2u32 && v.favorites.slots[3].world == 0u32 && v.auto_vj
+}
+
+test "favorites both centers from the second edge, staggered releases, only a fresh direction and one charged hit" {
+    for rate in 0..3u64 {
+        let hz = if rate == 0u64 { 30u32 } else if rate == 1u64 { 60u32 } else { 120u32 }
+        for order in 0..3u64 {
+            let v = PerpetualVj.new()
+            v.favorites.slots[0] = fixture_look()
+            let first = if order == 0u64 { BTN_MENU } else if order == 1u64 { BTN_VIEW } else { 0u32 }
+            let m = show_clock(120u32, 0.1)
+            let _ = mx_frame(mut v, VjInput { connected: 1u32 }, m, hz)
+            let _ = mx_frame(mut v, VjInput { connected: 1u32, held: BTN_A, pressed: BTN_A }, m, hz)
+            if first != 0u32 {
+                let _ = mx_frame(mut v, VjInput { connected: 1u32, held: BTN_A | first, pressed: first }, m, hz)
+                for _j in 0..(hz / 2u32).to_u64() {
+                    let _ = mx_frame(mut v, VjInput { connected: 1u32, held: BTN_A | first }, m, hz)
+                }
+                assert v.touch.panel == 0u32 && v.drop_sources != 0u32
+            }
+            let _ = mx_frame(mut v, VjInput { connected: 1u32, held: BTN_A | CENTERS, pressed: CENTERS & ~first }, m, hz)
+            for _j in 0..((hz * 45u32 + 99u32) / 100u32).to_u64() {
+                assert v.touch.panel == 0u32 && !v.manual_hit
+                let _ = mx_frame(mut v, VjInput { connected: 1u32, held: BTN_A | CENTERS }, m, hz)
+            }
+            assert v.touch.panel == FAVORITES
+            let carry = BTN_A | BTN_RIGHT
+            let _ = mx_frame(mut v, VjInput { connected: 1u32, held: carry | CENTERS, pressed: BTN_RIGHT }, m, hz)
+            let _ = mx_frame(mut v, VjInput { connected: 1u32, held: carry | BTN_VIEW, released: BTN_MENU }, m, hz)
+            let _ = mx_frame(mut v, VjInput { connected: 1u32, held: carry, released: BTN_VIEW }, m, hz)
+            let _ = mx_frame(mut v, VjInput { connected: 1u32, held: carry }, m, hz)
+            let _ = mx_frame(mut v, VjInput { connected: 1u32, held: BTN_A, released: BTN_RIGHT }, m, hz)
+            assert v.touch.panel == FAVORITES && v.favorites.page == 0u32 && v.auto_vj && v.favorites.slot == 0u32
+            let _ = mx_frame(mut v, VjInput { connected: 1u32, held: carry, pressed: BTN_RIGHT, rt: 0.84, lt: 0.34, flags: CAPTURING }, m, hz)
+            assert !v.auto_vj && v.touch.panel == 0u32 && v.drop_sources != 0u32 && !v.manual_hit
+            assert v.pad_lt_target > 0.2 && v.pad_rt_target > 0.7 && v.practice.capture
+            let _ = mx_frame(mut v, VjInput { connected: 1u32, held: BTN_RIGHT, released: BTN_A, rt: 0.84 }, m, hz)
+            assert v.manual_hit && v.released_hold && v.drop_sources == 0u32
+            for _j in 0..8u64 {
+                let _ = mx_frame(mut v, VjInput { connected: 1u32, held: BTN_RIGHT }, m, hz)
+                check_look(v, fixture_look())
+                assert !v.manual_hit
+            }
+        }
+    }
+}
+
+test "favorites early release consumes both centers and a repress starts a new 450 ms hold" {
+    for order in 0..2u64 {
+        let first = if order == 0u64 { BTN_MENU } else { BTN_VIEW }
+        let second = CENTERS & ~first
+        let v = PerpetualVj.new()
+        let a = AudioAnalyzer.new()
+        v.auto_vj = false
+        v.fx_edge = 1u32
+        v.apply_input(VjInput { connected: 1u32 }, mut a)
+        v.apply_input(VjInput { connected: 1u32, held: CENTERS, pressed: CENTERS }, mut a)
+        for _j in 0..4u64 { v.apply_input(VjInput { dt_sec: 0.1, connected: 1u32, held: CENTERS }, mut a) }
+        v.apply_input(VjInput { dt_sec: 0.04, connected: 1u32, held: first, released: second }, mut a)
+        assert v.touch.panel == 0u32 && !v.auto_vj && v.fx_edge == 1u32
+        v.apply_input(VjInput { connected: 1u32, held: CENTERS, pressed: second }, mut a)
+        for _j in 0..4u64 { v.apply_input(VjInput { dt_sec: 0.1, connected: 1u32, held: CENTERS }, mut a) }
+        assert v.touch.panel == 0u32
+        v.apply_input(VjInput { dt_sec: 0.06, connected: 1u32, released: CENTERS }, mut a)
+        assert v.touch.panel == FAVORITES && v.touch.center == 0u32 && !v.auto_vj && v.fx_edge == 1u32
+        panel_tap(mut v, first, 0u32)
+        assert v.touch.panel == 0u32 && !v.auto_vj && v.fx_edge == 1u32
+        center_hold(mut v, first, 35u64)
+        assert v.touch.panel != 0u32
+        rehearsal(mut v, VjInput { connected: 1u32, held: CENTERS, pressed: second }, 0.0)
+        for _j in 0..27u64 { rehearsal(mut v, VjInput { connected: 1u32, held: CENTERS }, 0.0) }
+        assert v.touch.panel == FAVORITES && v.practice.cue.value == CENTERS
+        rehearsal(mut v, VjInput { connected: 1u32, pressed: BTN_LEFT, held: BTN_LEFT, released: CENTERS }, 0.0)
+        assert v.touch.panel == FAVORITES && v.favorites.page == 0u32 && v.practice.cue.value == 0u32
+        rehearsal(mut v, VjInput { connected: 1u32, held: BTN_LEFT }, 0.0)
+        assert v.favorites.page == 0u32
+    }
+}
+
+test "favorites focus loss, disconnect, reconnect and blackout cannot confirm an unseen preview" {
+    for i in 0..4u64 {
+        let v = PerpetualVj.new()
+        let old = fixture_look()
+        v.favorites.slots[0] = old
+        open_looks(mut v)
+        panel_tap(mut v, BTN_LEFT, 0u32)
+        if i != 0u64 { panel_tap(mut v, BTN_DOWN, 0u32) }
+        if i == 0u64 {
+            rehearsal(mut v, VjInput { connected: 1u32, flags: DROP_CANCEL | NEXT }, 0.0)
+            assert v.touch.panel == 0u32 && current_scene_target(v) == 0u32
+        } else if i == 1u64 {
+            rehearsal(mut v, VjInput { connected: 1u32, held: BTN_A, pressed: BTN_A }, 0.0)
+            rehearsal(mut v, VjInput { released: BTN_A | BTN_RIGHT }, 0.0)
+            assert v.touch.panel == 0u32 && !v.manual_hit && v.drop_sources == 0u32
+            let stale = BTN_RIGHT | CENTERS | BTN_A
+            rehearsal(mut v, VjInput { connected: 1u32, held: stale, pressed: stale }, 0.0)
+            rehearsal(mut v, VjInput { connected: 1u32, released: stale }, 0.0)
+            assert v.touch.panel == 0u32 && !v.manual_hit && current_scene_target(v) == 0u32
+        } else if i == 2u64 {
+            rehearsal(mut v, VjInput { connected: 1u32, lt: 1.0, flags: NEXT }, 0.0)
+            assert v.blackout == 1.0
+        } else {
+            rehearsal(mut v, VjInput { connected: 1u32, toggle_blackout: 1u32, flags: NEXT }, 0.0)
+            assert v.blackout_target
+        }
+        assert v.favorites.page == 0u32 && v.favorites.write == 0u32 && v.auto_vj
+        assert v.favorites.slots[0].world == old.world
+    }
+}
+
+test "favorites keyboard, pointer and gamepad handoff preserve Space, strobe, FX and manual targets" {
+    let v = PerpetualVj.new()
+    v.favorites.slots[0] = fixture_look()
+    let down = 1u32 << DROP_DOWN_SHIFT
+    let hold = 1u32 << DROP_HELD_SHIFT
+    let up = 1u32 << DROP_UP_SHIFT
+    rehearsal(mut v, VjInput { flags: down | hold | 2048u32 }, 0.0)
+    rehearsal(mut v, VjInput { flags: hold | SETTINGS }, 0.0)
+    rehearsal(mut v, VjInput { flags: hold | PREV_ROW }, 0.0)
+    rehearsal(mut v, VjInput { flags: hold | ACCEPT }, 0.0)
+    assert v.touch.panel == FAVORITES
+    v.favorites.click = CHOOSE_SLOT + 1u32
+    rehearsal(mut v, VjInput { flags: hold }, 0.0)
+    assert v.favorites.slot == 1u32
+    rehearsal(mut v, VjInput { flags: hold | PREV_ROW }, 0.0)
+    rehearsal(mut v, VjInput { flags: hold | PREVIOUS }, 0.0)
+    assert v.favorites.page == 1u32
+    rehearsal(mut v, VjInput { flags: hold | LEAVE }, 0.0)
+    assert v.touch.panel == 0u32 && v.auto_vj
+    v.favorites.click = OPEN_FAVORITES
+    rehearsal(mut v, VjInput { flags: hold }, 0.0)
+    v.favorites.click = CONFIRM_LOOK
+    rehearsal(mut v, VjInput { flags: hold }, 0.0)
+    assert !v.auto_vj && v.fx_strobe == 1u32 && v.drop_sources != 0u32
+    for _j in 0..30u64 { rehearsal(mut v, VjInput { flags: hold }, 0.0) }
+    rehearsal(mut v, VjInput { flags: up }, 0.0)
+    assert v.released_hold && v.manual_hit
+    rehearsal(mut v, VjInput {}, 0.0)
+    assert !v.manual_hit
+    check_look(v, fixture_look())
+}
+
+test "favorites recalling the same look during a ramp preserves progress and a third look queues" {
+    let v = PerpetualVj.new()
+    let k = fixture_look()
+    recall_look(mut v, k)
+    for _j in 0..5u64 { rehearsal(mut v, VjInput {}, 0.0) }
+    let energy = v.intensity_ramp_progress
+    let scene = v.scene_morph
+    let palette = v.palette_morph
+    let mood = v.mood_progress
+    recall_look(mut v, k)
+    assert v.intensity_ramp_progress == energy && v.scene_morph == scene && v.mood_progress == mood
+    let third = VjLook { world: 15u32, mood: 1u32, palette: 2u32, energy: 0.4 }
+    recall_look(mut v, third)
+    assert v.scene_morph == scene && v.has_scene_pending && v.has_palette_pending && v.palette_morph == palette
+    assert v.mood_start_weights[4] > 0.0
+    check_look(v, third)
+    recall_look(mut v, VjLook { world: 24u32 })
+    check_look(v, third)
+}
+
+test "favorites unreadable slots require explicit replacement, repeated holds cannot recall or save" {
+    let v = PerpetualVj.new()
+    v.favorites.unreadable = 9u32
+    v.favorites.slots[1] = fixture_look()
+    open_looks(mut v)
+    for action in 0u64..3u64 {
+        rehearsal(mut v, VjInput { connected: 1u32, pressed: BTN_RIGHT, held: BTN_RIGHT }, 0.0)
+        for frame in 0u64..60u64 {
+            rehearsal(mut v, VjInput { connected: 1u32, held: BTN_RIGHT }, 0.0)
+            assert v.favorites.write == 0u32 && v.touch.panel == FAVORITES && v.auto_vj
+        }
+        rehearsal(mut v, VjInput { connected: 1u32, released: BTN_RIGHT }, 0.0)
+        if action == 0u64 {
+            panel_tap(mut v, BTN_DOWN, 0u32)
+            assert v.favorites.page == 1u32
+            panel_tap(mut v, BTN_LEFT, 0u32)
+            assert v.favorites.page == 0u32 && v.favorites.unreadable == 9u32
+        } else if action == 1u64 {
+            assert v.favorites.page == 1u32 && v.favorites.unreadable == 9u32
+        } else {
+            assert v.favorites.page == 0u32 && v.favorites.unreadable == 8u32
+            assert v.favorites.slots[0].world == 1u32 && v.favorites.slots[1].world == 23u32
+        }
+    }
+}

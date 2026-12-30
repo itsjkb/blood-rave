@@ -7,6 +7,9 @@ pub extern service VjNative {
     fn audio_stop() = "vj_audio_stop"
     fn open_window(w: u32, h: u32, fullscreen: u32) -> i32 = "vj_open_window"
     fn poll_events(mut out: VjInput) -> i32 = "vj_poll_events"
+    fn load_favorites(mut out: VjFavorites) = "vj_load_favorites"
+    fn panel_click() -> u32 = "vj_panel_click"
+    fn present_favorites(looks: VjFavorites) = "vj_present_favorites"
     fn present_cue(cue: VjCue) = "vj_present_cue"
     fn render_frame(frame: VjFrame, auto_rate: f32) -> i32 = "vj_render_frame"
     fn close_window() = "vj_close_window"
@@ -36,11 +39,16 @@ priv fn run_vj_loop() -> u8 needs { VjNative, std.sys.Stdio } fails { std.sys.Io
     let live_audio = VjAudioFrame {}
     let inp = VjInput {}
 
+    VjNative.load_favorites(mut vj.favorites)
     while VjNative.poll_events(mut inp) > 0i32 {
+        vj.favorites.click = VjNative.panel_click()
         let _ = VjNative.audio_read(mut live_audio)
         vj.apply_input(inp, mut analyzer)
         let metrics = analyzer.step(live_audio, inp.dt_sec)
         let frame = vj.step(metrics, analyzer.bands, inp.dt_sec, inp.width, inp.height, inp.fps)
+        if vj.touch.panel == FAVORITES || vj.favorites.write != 0u32 {
+            VjNative.present_favorites(vj.favorites)
+        }
         VjNative.present_cue(vj.practice.cue)
         let _ = VjNative.render_frame(frame, vj.auto_rate())
     }

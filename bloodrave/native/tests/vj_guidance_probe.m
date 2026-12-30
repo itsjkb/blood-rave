@@ -36,6 +36,12 @@ static void checkRouting(VjMetalView *stage) {
     [stage keyDown:key(123, @"←", NO)];
     [stage keyDown:key(124, @"→", NO)];
     assert([stage takePendingInput].flags == (VJ_NEXT | VJ_PREVIOUS));
+    for (int i=0;i<60;i++) {
+        [stage keyDown:key(124, @"→", YES)];
+        [stage keyDown:key(125, @"↓", YES)];
+        [stage keyDown:key(36, @"\r", YES)];
+        assert(![stage takePendingInput].flags);
+    }
     [stage keyDown:key(33, @"[", NO)];
     [stage keyDown:key(30, @"]", NO)];
     assert([stage takePendingInput].flags == (32u | 64u));
@@ -181,6 +187,103 @@ static void checkFeedback(VjGuidanceView *view) {
     assert(view.hidden);
 }
 
+static void checkFavoriteStorage(VjMetalView *stage) {
+    VjFavorites shelf = {0};
+    vj_load_favorites(&shelf);
+    assert(!shelf.unreadable);
+    for (unsigned i=0; i<4; i++) assert(!shelf.slots[i].world);
+    VjLook k={23,4,7,3,2.2f,2,3,2,3,1};
+    NSDictionary *good=lookRecord(k);
+    for (NSString *field in good) {
+        NSMutableDictionary *bad=[good mutableCopy];
+        [bad removeObjectForKey:field];
+        assert(!readLook(bad).world);
+        for (id wrong in @[@"0", @YES, @(-1), @65536, @(NAN), @(INFINITY), @[], @{}]) {
+            bad[field]=wrong;
+            assert(!readLook(bad).world);
+        }
+        if (![field isEqualToString:@"energy"]) {
+            bad[field]=@0.1;
+            assert(!readLook(bad).world);
+        }
+    }
+    assert(!readLook(@"invalid").world && !readLook(nil).world);
+    for (unsigned i=0;i<4;i++) {
+        shelf.slot=i;
+        k.energy=(float[]){.40f,1.3675f,1.f,2.20f}[i];
+        k.world=i==3?23:i+1;
+        shelf.slots[i]=k;
+        shelf.write=1;
+        vj_present_favorites(&shelf);
+    }
+    VjFavorites loaded;
+    vj_load_favorites(&loaded);
+    assert(!memcmp(shelf.slots,loaded.slots,sizeof(loaded.slots)));
+    for (NSString *name in @[@"world",@"version"]) {
+        NSMutableDictionary *bad=[good mutableCopy];
+        bad[name]=[name isEqual:@"world"]?@24:@2;
+        [g_vj.preferences setObject:bad forKey:lookKey(1)];
+        vj_load_favorites(&loaded);
+        assert(loaded.unreadable == 2);
+        assert(!loaded.slots[1].world && loaded.slots[0].world==1 && loaded.slots[3].world==23);
+        assert([[g_vj.preferences objectForKey:lookKey(1)] isEqual:bad]);
+    }
+    shelf.write=2;
+    vj_present_favorites(&shelf);
+    vj_load_favorites(&loaded);
+    assert(!loaded.slots[3].world && loaded.slots[2].world==3);
+    for (unsigned i=0;i<4;i++) [g_vj.preferences removeObjectForKey:lookKey(i)];
+    [stage favorites:nil];
+    assert(vj_panel_click()==VJ_OPEN_FAVORITES && !vj_panel_click());
+    assert([stage takePendingInput].flags == 0);
+}
+
+static void checkFavoritesPanel(VjGuidanceView *view, VjMetalView *stage) {
+    VjCue cue={.marks=2<<14,.pad=1};
+    vj_present_cue(&cue);
+    [view positionAbove:nil];
+    for (unsigned r=0;r<6;r++) assert([view panelActionAt:NSMakePoint(48,124+70*r)]==VJ_SETTING_ROW+r);
+    VjFavorites f={.slots={{19,3,2,2,2.20f,2,3,2,3,1},{5,1,5,0,.4f},{0},{23,2,7,3,1.2f}},
+                   .preview={15,4,1,3,1.45f,1,0,1,2,0}};
+    cue.marks=3<<14;
+    vj_present_favorites(&f);
+    vj_present_cue(&cue);
+    [view positionAbove:nil];
+    assert(!view.hidden && stage.learning && NSContainsRect(stage.bounds,view.frame));
+    assert([view hitTest:NSMakePoint(NSMidX(view.frame),NSMidY(view.frame))]==view);
+    assert(![view hitTest:NSMakePoint(0,0)]);
+    assert([view panelActionAt:NSMakePoint(1010,55)]==VJ_LEAVE);
+    for (unsigned r=0;r<4;r++) assert([view panelActionAt:NSMakePoint(102,120+100*r)]==VJ_CHOOSE_SLOT+r);
+    assert([view panelActionAt:NSMakePoint(590,557)]==VJ_EDIT_LOOK);
+    render(view,@"favorites");
+    for (unsigned page=1;page<=2;page++) {
+        f.page=page;
+        vj_present_favorites(&f);
+        assert(![view panelActionAt:NSMakePoint(102,120)]);
+        assert([view panelActionAt:NSMakePoint(190,557)]==VJ_CANCEL_LOOK);
+        assert([view panelActionAt:NSMakePoint(590,557)]==VJ_REMOVE_LOOK);
+        assert([view panelActionAt:NSMakePoint(980,557)]==VJ_CONFIRM_LOOK);
+        render(view,page==1 ? @"replace" : @"remove");
+    }
+    f.page=1;
+    f.slot=2;
+    vj_present_favorites(&f);
+    assert(![view panelActionAt:NSMakePoint(590,557)]);
+    render(view,@"save");
+    f.unreadable=4;
+    f.page=0;
+    vj_present_favorites(&f);
+    render(view,@"unreadable");
+    f.page=1;
+    vj_present_favorites(&f);
+    assert(![view panelActionAt:NSMakePoint(590,557)]);
+    assert([view panelActionAt:NSMakePoint(980,557)]==VJ_CONFIRM_LOOK);
+    render(view,@"warning");
+    cue.marks|=VJ_DARK;
+    vj_present_cue(&cue);
+    assert(view.hidden && ![view panelActionAt:NSMakePoint(980,557)]);
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -199,6 +302,7 @@ int main(void) {
         VjControlView *control = [[VjControlView alloc] initWithFrame:NSZeroRect];
         [stage addSubview:control];
         g_vj.control = control;
+        checkFavoriteStorage(stage);
         VjCue invite = {.invite = 1};
         vj_present_cue(&invite);
         assert(!view.hidden && ![prefs boolForKey:@"invited23"]);
@@ -286,6 +390,7 @@ int main(void) {
                 assert(!view.hidden && !stage.learning && ![view commandAt:NSMakePoint(310,185)]);
                 render(view,cueMode(m));
             }
+            checkFavoritesPanel(view,stage);
             checkFeedback(view);
         }
         const int keys[] = {18,19,20,21,23};
@@ -319,6 +424,7 @@ int main(void) {
             }
         }
         puts("23 H buttons, targets, labels and geometry at 1080p and 4K passed");
+        puts("Favorites validation, controls, confirmation, removal and 1080p/4K panel checks passed");
         puts("AppKit key routing, private invitation, click targets, 1080p/4K feedback, panels, button fade, cancellation, offsets and bounds passed");
     }
 }

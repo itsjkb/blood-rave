@@ -4,7 +4,7 @@ Open on a full-bleed Jungle set. From across the room a viewer should see the si
 
 ## Live direction
 
-The [live control map](README.md#xbox-controller) is the reference for v2.6. A player should be able to play a phrase with the panel closed. Reserve A, B, X and Y for continuous performance. Keep a held trail alive across a world change and carry a charge into the next world. The release belongs to the player, even if Auto is preparing a cut.
+The [live control map](README.md#xbox-controller) is the reference for v2.7. A player should be able to play a phrase with the panel closed. Reserve A, B, X and Y for continuous performance. Keep a held trail alive across a world change and carry a charge into the next world. The release belongs to the player, even if Auto is preparing a cut.
 
 Use the D-pad for where you are, View for color, and Menu for geometry effects. Leave the bumpers available for sustained energy and the triggers for momentary pressure. A player can set a fast pace, pull the scene into black with LT, then return to that same pace. Keep the world silhouette, deep shadows and space for a brighter hit at every stop.
 
@@ -211,6 +211,18 @@ Keep the bloom and open a sightline through the center spray. In Eclipse, protec
 - Reserve one row for the last gesture and keep the next verb visible underneath. Let the completed action or a concrete retry hint linger for about 1.2 seconds. Show held controls independently. Label a demonstration as a demo and a free release as free.
 - Assistance starts off. Beat dots, action labels, connected bars and release diamonds move toward one fixed timing line. Conductor aligns a second trigger lane under the hold. Clear dependent cues after an ignored press. Give new actions at least two beats of notice. Leave quiet gaps and keep the guide independent of performance state and capture.
 - In Guided and Conductor, compare A taps at release, B/X/Y taps at press and holds at both ends with their scheduled targets. Anchor an outlined marker at the observed time through the rest, left for early and right for late. A late start keeps its original diamond. Give a missing gesture priority over a timing message. Ignored suggestions and improvisation during rests stay unjudged.
+
+### Favorite looks
+
+The four slots hold destinations. During a morph, capture the latest requested world and palette, the selected mood, the exact energy target including wheel adjustments, color spread, mirror, kaleidoscope, tile, warp and edges. Freeze these values on entry to the preview. Show the stored look and proposed replacement side by side with short names, palette swatches and explicit geometry values. This comparison uses AppKit only. The scene and its history stay live behind it.
+
+Hold View and Menu together for 450 ms from the second press. Consume both taps, wait for both releases and require a new direction. Settings and the operator panel offer the same destination. In Favorites the D-pad navigates and confirms so the player can keep holding any of the four face buttons. Use separate press edges for preview, confirmation and recall. Give removal its own labelled confirmation. Keep damaged or unknown records untouched and label them unreadable until the owner explicitly replaces them. Each slot uses a separate versioned preference.
+
+Recall uses the normal manual world handoff and the existing palette, mood and energy transitions. Preserve the camera, live charge, pressure, blackout, strobe, audio, recording, guidance and quality state. View or 0 returns the current shot to Auto over one beat. Opening the shelf, saving, removing and cancelling leave Auto alone.
+
+### Adaptive detail
+
+Keep the whole blend and full display and recording targets. Change only the internal scene dimensions. At a 1536-pixel cap the 12 reductions end at 768 pixels. Preserve the previous feedback texture at its own size and sample it in normalized coordinates until the next history image is ready. Resize or suspension invalidates stale timing samples. A short blend can cut detail quickly, while a steady shot tolerates isolated long commands and useful overlap. Recover in individual steps after sustained headroom. Never change musical time, the camera, controls or world selection to hit a frame budget.
 
 ## Visual sign-off
 

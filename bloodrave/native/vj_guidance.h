@@ -287,7 +287,133 @@ static const char *kColorNames[4] = { "1-TONE", "2-TONE", "3-TONE", "RAINBOW" };
 }
 @end
 
+// Local, static palette keys identify a look without rendering a second
+// scene. These are labels, independent of the live spectrum and lighting.
+static void lookSwatch(VjLook k, NSRect rect) {
+    static const unsigned colors[8][3] = {
+        {0xb21633,0xff2952,0xff772a}, {0x007e8c,0x04e5fb,0xacff38},
+        {0x5534bb,0x973aff,0xff49bc}, {0xbf5013,0xff9713,0xffec55},
+        {0x2244a4,0x348fff,0x72edf9}, {0x037969,0x27dbb0,0xb7fff6},
+        {0x197638,0x3ad95e,0xffdc38}, {0x982571,0xff5095,0xffb791}
+    };
+    static const unsigned spectrum[7]={0xff4057,0xff983e,0xffeb48,0x5ded83,0x44eaff,0x7873ff,0xf545f4};
+    unsigned count = k.spread == 3 ? 7 : k.spread+1;
+    CGFloat step = (rect.size.width+4)/count;
+    for (unsigned i=0;i<count;i++) {
+        unsigned channel = count==1 ? 1 : count==2 ? i*2 : i;
+        unsigned color = count==7 ? spectrum[i] : colors[k.palette][channel];
+        pill(NSMakeRect(rect.origin.x+step*i,rect.origin.y,step-4,rect.size.height),5,ink(color,1));
+    }
+}
+
+static NSString *lookWorld(VjLook k) {
+    NSString *label = @(kScenes[k.world-1]);
+    return [[label substringFromIndex:[label rangeOfString:@" "].location+1] capitalizedString];
+}
+static NSString *lookEnergy(VjLook k) {
+    return [NSString stringWithFormat:@"%.2f×",k.energy];
+}
+static void drawLookCard(VjLook k, NSString *heading, CGFloat x, NSColor *key, BOOL unreadable) {
+    NSColor *paper=ink(0xf3f7ff,1), *muted=ink(0xb9c7db,1);
+    pill(NSMakeRect(x,108,571,385),22,ink(0x1b253b,.90));
+    x+=26;
+    cueText(heading,NSMakeRect(x,121,516,42),25,NSFontWeightBold,key,NO);
+    if (!k.world) {
+        if (unreadable) {
+            cueText(@"Unreadable look",NSMakeRect(x,172,520,77),43,NSFontWeightSemibold,paper,NO);
+            cueText(@"Damaged or from a newer version.",NSMakeRect(x,255,520,52),28,NSFontWeightMedium,muted,NO);
+            cueText(@"Replace will overwrite",NSMakeRect(x,342,520,46),33,NSFontWeightSemibold,key,NO);
+            cueText(@"the stored look.",NSMakeRect(x,388,520,46),33,NSFontWeightSemibold,key,NO);
+            return;
+        }
+        cueText(@"Empty slot",NSMakeRect(x,187,520,96),43,NSFontWeightSemibold,paper,NO);
+        cueText(@"Save the look on the right.",NSMakeRect(x,278,520,64),30,NSFontWeightMedium,muted,NO);
+        return;
+    }
+    cueText(lookWorld(k),NSMakeRect(x,162,391,60),42,NSFontWeightBold,paper,NO);
+    cueText(lookEnergy(k),NSMakeRect(x+400,162,116,60),34,NSFontWeightBold,key,YES);
+    lookSwatch(k,NSMakeRect(x,229,516,12));
+    cueText([NSString stringWithFormat:@"%s   ·   %s",kMoodNames[k.mood],kPalettes[k.palette]],
+            NSMakeRect(x,251,516,45),28,NSFontWeightSemibold,paper,NO);
+    NSString *mirror = @[@"Off",@"Horizontal",@"Quad"][k.mirror];
+    NSString *kaleido = @[@"Off",@"4×",@"6×",@"8×"][k.kaleido];
+    NSString *tile = @[@"Off",@"2×2",@"3×3"][k.tile];
+    NSString *warp = @[@"Off",@"Liquid",@"Prism",@"Spiral"][k.warp];
+    NSArray *lines = @[[NSString stringWithFormat:@"%s   ·   Edges %@",kColorNames[k.spread],k.edge ? @"on":@"off"],
+        [NSString stringWithFormat:@"Mirror %@   ·   Tile %@",mirror,tile],
+        [NSString stringWithFormat:@"Kaleido %@   ·   Warp %@",kaleido,warp]];
+    for (unsigned i=0;i<3;i++) cueText(lines[i],NSMakeRect(x,300+55*i,519,49),29,NSFontWeightMedium,muted,NO);
+}
+
+static NSRect settingRect(unsigned row) { return NSMakeRect(36,108+70*row,1168,63); }
+static NSRect slotRect(unsigned i) { return NSMakeRect(36,103+i*100,1168,92); }
+static NSRect lookActionRect(unsigned i) { return NSMakeRect(36+394*i,519,380,72); }
+static NSRect panelCloseRect(void) { return NSMakeRect(945,30,257,66); }
+static bool showRemoval(VjFavorites f) { return f.page && f.slots[f.slot].world; }
+
+static void drawLooks(VjFavorites f, BOOL pad, BOOL waiting) {
+    NSColor *mint=ink(0x63ffcd,1), *paper=ink(0xf1f5ff,1), *muted=ink(0xb9c7db,1);
+    NSColor *night=ink(0x0b1122,1), *coral=ink(0xff978f,1), *slate=ink(0x1b253c,.94);
+    BOOL editing=f.page!=0, removing=f.page==2;
+    VjLook k=f.slots[f.slot];
+    BOOL unreadable = (f.unreadable & (1u << f.slot)) != 0;
+    NSString *title = editing ? [NSString stringWithFormat:@"%@ favorite %u?",
+        removing ? @"Remove" : (k.world || unreadable) ? @"Replace" : @"Save",f.slot+1] : @"Favorites";
+    cueText(title,NSMakeRect(50,23,650,72),48,NSFontWeightBold,paper,NO);
+    if (!editing && f.result) {
+        NSString *result = [NSString stringWithFormat:@"Slot %u %@",f.slot+1,f.result==1 ? @"saved" : @"removed"];
+        cueText(result,NSMakeRect(377,29,520,66),32,NSFontWeightSemibold,mint,NO);
+    }
+    cueText(pad ? @"Menu   Close" : @"Esc   Close",panelCloseRect(),30,NSFontWeightMedium,muted,YES);
+    NSString *primary, *alternate;
+    if (editing) {
+        drawLookCard(k,removing ? @"TO REMOVE" : @"SAVED",36,(removing || unreadable) ? coral : muted,unreadable);
+        drawLookCard(f.preview,removing ? @"NOT SAVED" : @"TO SAVE",633,removing ? muted : mint,NO);
+        alternate = !k.world ? nil : removing ? @"↑ ↓   Replace instead" : @"↑ ↓   Remove…";
+        primary = removing ? @"→   Remove" : (k.world || unreadable) ? @"→   Replace" : @"→   Save";
+    } else {
+        for (unsigned i=0;i<4;i++) {
+            VjLook v=f.slots[i];
+            NSRect row=slotRect(i);
+            CGFloat y=row.origin.y;
+            BOOL selected=f.slot==i;
+            if (selected) pill(row,19,mint);
+            pill(NSInsetRect(row,3,3),16,selected ? ink(0x183942,1) : slate);
+            NSColor *number=selected ? mint : muted;
+            cueText([NSString stringWithFormat:@"%02u",i+1],NSMakeRect(46,y,88,92),33,NSFontWeightBold,number,YES);
+            if (!v.world) {
+                BOOL invalid=(f.unreadable & (1u << i)) != 0;
+                cueText(invalid ? @"Unreadable look" : @"Empty slot",NSMakeRect(149,y,390,92),34,NSFontWeightSemibold,invalid ? coral : muted,NO);
+                if (selected) cueText(invalid ? @"Preview a replacement" : @"Preview the current look",NSMakeRect(604,y,560,92),30,NSFontWeightMedium,mint,NO);
+                continue;
+            }
+            cueText(lookWorld(v),NSMakeRect(149,y+3,377,49),35,NSFontWeightBold,paper,NO);
+            cueText(@(kMoodNames[v.mood]),NSMakeRect(149,y+48,377,38),24,NSFontWeightSemibold,muted,NO);
+            lookSwatch(v,NSMakeRect(535,y+25,152,42));
+            cueText(@(kPalettes[v.palette]),NSMakeRect(721,y+4,289,48),28,NSFontWeightBold,paper,NO);
+            cueText(@(kColorNames[v.spread]),NSMakeRect(721,y+48,289,38),24,NSFontWeightSemibold,muted,NO);
+            cueText(lookEnergy(v),NSMakeRect(1007,y,166,92),37,NSFontWeightBold,number,YES);
+        }
+        alternate=nil;
+        primary=k.world ? @"→   Recall" : @"→   Preview";
+    }
+    if (waiting) {
+        cueText(@"Release View and Menu to choose a slot",NSMakeRect(36,519,1168,72),36,NSFontWeightSemibold,mint,YES);
+        return;
+    }
+    NSArray *actions=@[editing ? @"←   Cancel" : @"↑ ↓   Select slot",
+                       editing ? (alternate ?: @"") : k.world ? @"←   Manage" : @"←   Preview",primary];
+    for (int i=0;i<3;i++) {
+        if (![actions[i] length]) continue;
+        NSRect rect=lookActionRect(i);
+        if (i!=0 || editing) pill(rect,17,i==2 ? ((removing || (editing && unreadable)) ? coral : mint) : slate);
+        cueText(actions[i],NSInsetRect(rect,13,0),31,NSFontWeightSemibold,
+                i==2 ? night : i==1 && showRemoval(f) && !removing ? coral : paper,YES);
+    }
+}
+
 @interface VjGuidanceView : NSView
+@property(nonatomic) VjFavorites favorites;
 @property(nonatomic) VjCue cue;
 - (void)present:(VjCue)cue;
 - (void)positionAbove:(NSView *)hud;
@@ -337,10 +463,40 @@ static const char *kColorNames[4] = { "1-TONE", "2-TONE", "3-TONE", "RAINBOW" };
     return 0;
 }
 
+- (uint32_t)panelActionAt:(NSPoint)p {
+    if (self.hidden || !VJ_PANEL(_cue)) return 0;
+    if (NSPointInRect(p,panelCloseRect())) return VJ_LEAVE;
+    if (VJ_PANEL(_cue)==2) {
+        for (unsigned i=0;i<6;i++) if (NSPointInRect(p,settingRect(i))) return VJ_SETTING_ROW+i;
+    }
+    if (VJ_PANEL(_cue)==3) {
+        if (_cue.value) return 0;
+        if (!_favorites.page) {
+            for (unsigned i=0;i<4;i++) if (NSPointInRect(p,slotRect(i))) return VJ_CHOOSE_SLOT+i;
+        } else if (NSPointInRect(p,lookActionRect(0))) return VJ_CANCEL_LOOK;
+        if (NSPointInRect(p,lookActionRect(1))) {
+            if (!_favorites.page) return VJ_EDIT_LOOK;
+            if (showRemoval(_favorites)) return VJ_REMOVE_LOOK;
+        }
+        if (NSPointInRect(p,lookActionRect(2))) return VJ_CONFIRM_LOOK;
+    }
+    return 0;
+}
+
 - (NSView *)hitTest:(NSPoint)point {
+    if (!self.hidden && VJ_PANEL(_cue) >= 2 && NSPointInRect(point,self.frame)) return self;
+    if ([self panelActionAt:[self convertPoint:point fromView:self.superview]]) return self;
     return [self commandAt:[self convertPoint:point fromView:self.superview]] ? self : nil;
 }
 - (void)mouseDown:(NSEvent *)event {
+    uint32_t action = [self panelActionAt:[self convertPoint:event.locationInWindow fromView:nil]];
+    if (action) {
+        VjMetalView *parent=(VjMetalView *)self.superview;
+        if (action==VJ_LEAVE) [parent guideCommand:VJ_LEAVE];
+        else if (event.clickCount<=1) parent.panelClick=action;
+        [self.window makeFirstResponder:parent];
+        return;
+    }
     uint32_t flag = [self commandAt:[self convertPoint:event.locationInWindow fromView:nil]];
     if (flag) [(VjMetalView *)self.superview guideCommand:flag];
 }
@@ -351,18 +507,19 @@ static const char *kColorNames[4] = { "1-TONE", "2-TONE", "3-TONE", "RAINBOW" };
     NSColor *paper = ink(0xf1f5ff,1), *muted = ink(0xb9c7db,1);
     NSColor *mint = ink(0x63ffcd,1), *night = ink(0x0b1122,1);
     pill(self.bounds,36,ink(0x0a0e1b,.97));
+    if (VJ_PANEL(c)==3) { drawLooks(_favorites,c.pad,c.value != 0); return; }
     cueText(settings ? @"Performance settings" : @"Play the scene", NSMakeRect(52,26,860,72),49,NSFontWeightBold,paper,NO);
     cueText(c.pad ? @"Menu   Close" : @"Esc   Close", NSMakeRect(945,34,257,60),30,NSFontWeightMedium,muted,YES);
     if (settings) {
-        NSArray *names = @[@"Learn the gestures",@"Performance Assist",@"Button diamond and control labels",@"Controller vibration",@"Invert once"];
+        NSArray *names = @[@"Learn the gestures",@"Performance Assist",@"Button diamond and control labels",@"Controller vibration",@"Invert once",@"Favorites"];
         NSArray *values = @[@"Start practice",cueMode(c.mode),c.marks & VJ_DIAMOND ? @"On" : @"Off",
-            c.marks & VJ_VIBRATE ? @"On if supported" : @"Off",@"Play"];
-        for (unsigned i=0;i<5;i++) {
+            c.marks & VJ_VIBRATE ? @"On if supported" : @"Off",@"Play",@"Save and recall"];
+        for (unsigned i=0;i<6;i++) {
             BOOL selected = VJ_ROW(c) == i;
-            CGFloat y = 120+82*i;
-            pill(NSMakeRect(36,y,1168,75),18,selected ? mint : ink(0x1b253c,.66));
-            cueText(names[i], NSMakeRect(65,y,675,75),33,NSFontWeightSemibold,selected ? night : paper,NO);
-            cueText(values[i], NSMakeRect(820,y,345,75),31,NSFontWeightMedium,selected ? night : muted,YES);
+            CGFloat y = settingRect(i).origin.y;
+            pill(settingRect(i),15,selected ? mint : ink(0x1b253c,.66));
+            cueText(names[i], NSMakeRect(65,y,675,63),33,NSFontWeightSemibold,selected ? night : paper,NO);
+            cueText(values[i], NSMakeRect(820,y,345,63),31,NSFontWeightMedium,selected ? night : muted,YES);
         }
         cueText(c.pad ? @"Release Menu     ·     ↑ ↓   Choose     ·     A   Select" : @"↑ ↓   Choose     ·     Return   Select", NSMakeRect(36,537,1168,58),30,NSFontWeightMedium,muted,YES);
         return;
@@ -384,7 +541,7 @@ static const char *kColorNames[4] = { "1-TONE", "2-TONE", "3-TONE", "RAINBOW" };
         cueText(labels[i],NSMakeRect(54,257+54*i,312,52),30,NSFontWeightSemibold,mint,NO);
         cueText(hints[i],NSMakeRect(394,257+54*i,807,52),30,NSFontWeightMedium,paper,NO);
     }
-    cueText(@"Tap View   Auto     ·     Tap Menu   Clear FX     ·     Hold Menu   Settings",NSMakeRect(36,537,1168,58),30,NSFontWeightMedium,muted,YES);
+    cueText(@"Tap View   Auto    ·    Tap Menu   Clear FX    ·    Hold both   Favorites",NSMakeRect(36,537,1168,58),30,NSFontWeightMedium,muted,YES);
 }
 
 - (void)drawLesson {

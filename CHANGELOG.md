@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.7.0 · Living room polish
+
+- Save four favorite looks across restarts. Compare a replacement with the saved look before confirming. Damaged or newer saves stay intact until you explicitly replace them.
+- Hold View + Menu for 450 ms to open Favorites while playing. Recall a look with A held, release the charge in the new world and tap View to resume Auto.
+- Adaptive quality lowers internal scene detail under load and restores it gradually. Display and recording dimensions stay fixed. Use `BLOODRAVE_QUALITY=fixed` for comparison.
+
 ## 2.6.0 · Live controls and Intelligent Auto-VJ
 
 - Step energy down with LB, up with RB or reset with both. Nine speeds from 0.40× to 2.20× affect travel and local motion, even during loud passages.

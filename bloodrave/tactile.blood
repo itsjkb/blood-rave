@@ -19,8 +19,8 @@ pub struct Tactile {
     pub elapsed: f32 = 0.0
     pub consumed: bool = false
     pub dismiss: bool = false
-    pub panel: u32 = 0u32 // 1 controls, 2 settings
-    pub row: u32 = 0u32 // practice, assist, diamond, haptics, invert
+    pub panel: u32 = 0u32 // 1 controls, 2 settings, 3 favorites
+    pub row: u32 = 0u32 // practice, assist, diamond, haptics, invert, favorites
     pub diamond: bool = true
     pub vibrate: bool = true
     pub pressed: u32 = 0u32
@@ -97,6 +97,12 @@ priv fn direct_pad(mut v: PerpetualVj, d: u32, center: u32) {
 priv fn route_centers(mut v: PerpetualVj, mut p: VjInput, pressed: u32, cancel: bool) {
     let t = v.touch
     if cancel || v.practice.lesson != 0u32 {
+        if t.panel >= 2u32 {
+            p.pressed &= ~DIRECTIONS
+            p.flags &= ~(PREVIOUS | NEXT)
+        }
+        v.favorites.page = 0u32
+        v.favorites.result = 0u32
         t.center = 0u32
         t.panel = 0u32
         v.touch = t
@@ -105,7 +111,10 @@ priv fn route_centers(mut v: PerpetualVj, mut p: VjInput, pressed: u32, cancel: 
     let fresh = pressed & CENTERS
     let d = pressed & DIRECTIONS
     let opened = t.panel
-    if fresh != 0u32 {
+    // Measure the shared hold from the second press. Once the card is
+    // visible, require a poll with both modifiers released before navigation.
+    let gated = opened == FAVORITES && t.center != 0u32
+    if fresh != 0u32 && !gated {
         t.center |= fresh
         t.elapsed = 0.0
         t.dismiss = opened != 0u32
@@ -114,7 +123,16 @@ priv fn route_centers(mut v: PerpetualVj, mut p: VjInput, pressed: u32, cancel: 
     } else if t.center != 0u32 {
         t.elapsed += clamp_f32(p.dt_sec, 0.0, 0.1)
     }
-    if t.center != 0u32 {
+    if t.center == CENTERS || gated {
+        t.consumed = true
+        if t.elapsed >= 0.44999 && !gated {
+            t.panel = FAVORITES
+            t.row = 0u32
+        }
+        t.center = p.held & CENTERS
+        p.pressed &= ~DIRECTIONS
+        v.pad_stale_held_mask |= p.held & DIRECTIONS
+    } else if t.center != 0u32 && opened != FAVORITES {
         // Modifiers are captured at each direction edge, including chords
         // whose two releases both precede the next frame.
         let known = (p.modifiers >> 8u32) & DIRECTIONS
@@ -163,27 +181,55 @@ priv fn route_centers(mut v: PerpetualVj, mut p: VjInput, pressed: u32, cancel: 
             t.consumed = true
         }
     }
+    if opened == FAVORITES && fresh != 0u32 && !gated {
+        t.consumed = true
+        t.center &= p.held
+    }
+    let click = v.favorites.click
     if (p.flags & SETTINGS) != 0u32 {
-        t.panel = if t.panel == 2u32 { 0u32 } else { 2u32 }
+        t.panel = if t.panel >= 2u32 { 0u32 } else { 2u32 }
         t.row = 0u32
     }
+    if click == OPEN_FAVORITES { t.panel = FAVORITES }
     if (p.flags & (LEAVE | LEARN | ASSIST)) != 0u32 { t.panel = 0u32 }
-    if t.panel == 2u32 || opened == 2u32 {
-        let accept = (pressed & BTN_A) != 0u32 || (p.flags & ACCEPT) != 0u32
-        p.pressed &= ~(DIRECTIONS | FACES)
+    if t.panel >= 2u32 || opened >= 2u32 {
+        let nav = p.flags
+        p.pressed &= ~DIRECTIONS
         p.flags &= ~(PREVIOUS | NEXT)
-        v.pad_stale_held_mask |= p.held & FACES
-        if t.panel == 2u32 && t.center == 0u32 {
-            if (d & BTN_UP) != 0u32 || (p.flags & PREV_ROW) != 0u32 { t.row = (t.row + 4u32) % 5u32 }
-            if (d & BTN_DOWN) != 0u32 || (p.flags & NEXT_ROW) != 0u32 { t.row = (t.row + 1u32) % 5u32 }
-            if accept {
-                if t.row == 0u32 { p.flags |= LEARN }
-                if t.row == 1u32 { p.flags |= ASSIST }
-                if t.row == 2u32 { t.diamond = !t.diamond }
-                if t.row == 3u32 { t.vibrate = !t.vibrate }
-                if t.row == 4u32 { v.invert_pulse = 1.0 }
-                if t.row != 2u32 && t.row != 3u32 { t.panel = 0u32 }
+        v.pad_stale_held_mask |= p.held & DIRECTIONS
+        if t.panel == 2u32 || opened == 2u32 {
+            let row_click = click >= SETTING_ROW && click < SETTING_ROW + 6u32
+            let accept = (pressed & BTN_A) != 0u32 || (nav & ACCEPT) != 0u32 || row_click
+            // Only new presses belong to Settings. A voice that entered
+            // through O while held still owns its release.
+            v.pad_stale_held_mask |= p.held & p.pressed & FACES
+            p.pressed &= ~FACES
+            if t.panel == 2u32 && t.center == 0u32 {
+                if (d & BTN_UP) != 0u32 || (nav & PREV_ROW) != 0u32 { t.row = (t.row + 5u32) % 6u32 }
+                if (d & BTN_DOWN) != 0u32 || (nav & NEXT_ROW) != 0u32 { t.row = (t.row + 1u32) % 6u32 }
+                if row_click { t.row = click - SETTING_ROW }
+                if accept {
+                    if t.row == 0u32 { p.flags |= LEARN }
+                    if t.row == 1u32 { p.flags |= ASSIST }
+                    if t.row == 2u32 { t.diamond = !t.diamond }
+                    if t.row == 3u32 { t.vibrate = !t.vibrate }
+                    if t.row == 4u32 { v.invert_pulse = 1.0 }
+                    if t.row == 5u32 {
+                        t.panel = FAVORITES
+                    } else if t.row != 2u32 && t.row != 3u32 { t.panel = 0u32 }
+                }
             }
+        }
+        if t.panel == FAVORITES && opened == FAVORITES && t.center == 0u32 && !gated {
+            if v.blackout_target || v.blackout >= 0.999 || p.toggle_blackout != 0u32 || p.lt >= 0.999 {
+                v.favorites.page = 0u32
+            } else if browse_looks(mut v, d, nav) {
+                t.panel = 0u32
+            }
+        }
+        if t.panel != FAVORITES || opened != FAVORITES {
+            v.favorites.page = 0u32
+            v.favorites.result = 0u32
         }
     }
     t.notice = v.touch.notice

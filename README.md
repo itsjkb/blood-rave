@@ -6,6 +6,7 @@
   <a href="#quick-start">Quick start</a> ·
   <a href="#moods">Gallery</a> ·
   <a href="#xbox-controller">Xbox</a> ·
+  <a href="#favorites">Favorites</a> ·
   <a href="#keyboard-and-mouse">Keyboard</a> ·
   <a href="#recording">Recording</a> ·
   <a href="#troubleshooting">Troubleshooting</a>
@@ -17,7 +18,7 @@
 
 Play music on your Mac and watch **Auto-VJ** move through sound-reactive 3D worlds. Take over with an Xbox controller or keyboard to steer the camera, layer effects and time a blackout to the drop. Press <kbd>0</kbd> to hand the set back to Auto-VJ.
 
-**Playing from the couch?** See the [D-pad map](#xbox-controller) for quick changes during a set. [Version 2.6](docs/v2.6.0-brief.md) combines nine energy steps with a director that listens for breaks and returns.
+**Playing from the couch?** See the [D-pad map](#xbox-controller) for quick changes during a set. In [v2.7](docs/v2.7.0-brief.md), hold View + Menu to recall a [favorite](#favorites). Adaptive quality adjusts scene detail during demanding transitions.
 
 ## Quick start
 
@@ -215,6 +216,7 @@ The face buttons respond on contact, sustain while held and ease away on release
 | L3 on release / R3 | Recenter / toggle neon edges |
 | Tap View / tap Menu | Resume Auto over one beat / clear stacked FX |
 | Hold View / hold Menu | Show controls / open settings |
+| Hold View + Menu together for 450 ms | Open [Favorites](#favorites), even while holding a face button |
 | Share / Guide, where available | Invert once / instant drop |
 
 Try holding both triggers partway, then opening LT first to expand or RT first to contract. Full LT always blacks out the stage. A quick LT release gives a rebound. After L3, return each deflected stick to center before steering or zooming again.
@@ -226,6 +228,25 @@ Press the center button first for a shortcut. Even if the card opens after **450
 Try **X** (keyboard **S**) in Jelly. Watch the bell light from within and the glow travel down the tendrils. In Tunnel, reflections skim the ribs and leave the recesses dark. In Laser, short shafts of light catch the drifting particles. Tap again to add trails while the first ones drift away.
 
 Use A if Guide is reserved by macOS. Record with R or the operator panel.
+
+### Favorites
+
+Keep four looks ready to recall. Hold **View + Menu** together for 450 ms, then release both before pressing a direction. You can keep A, B, X or Y held. Letting go of the shortcut early leaves Auto and your effects alone.
+
+You can also hold **Menu** to open Settings, release it, press **↑** once and tap **A** on Favorites. On the keyboard use **O**, **↑**, **Return**, or click **Favorites** in the **H** panel.
+
+| In Favorites | What to do |
+|---|---|
+| Choose a slot | Press **↑ / ↓** or click a row. |
+| Save | On an empty slot, press **→** to preview, then press **→** again to save. |
+| Recall | Press **→** on a saved look. The panel closes and Auto pauses. Tap **View** or press **0** to hand the shot back over one beat. |
+| Replace | Press **←** on a saved look. Compare the two cards and press **→** to replace. An unreadable look also needs confirmation before overwrite. |
+| Remove | Press **←** on a saved look, use **↑ / ↓** to switch to Remove, then press **→** to confirm. |
+| Cancel | **←** backs out of a preview. Tap **Menu**, **O** or **Esc** to close. |
+
+During blackout or with LT fully pressed, Favorites ignores navigation and confirmation.
+
+**Return** also confirms. Each step takes a fresh press. Preview freezes the intended world, mood, palette, spread, energy and geometry (mirror, kaleidoscope, tile, warp and edges), even mid-transition. Auto can keep playing while you decide. A saved look never changes your held gestures, triggers, camera, blackout, strobe, audio or recording. To try a live reveal, charge **A**, open Favorites with both center buttons, recall a look and release **A** once in the new shot.
 
 ## Keyboard and mouse
 
@@ -323,6 +344,8 @@ The Metal renderer combines raymarched and analytic scenes with 16,384 sound-rea
 | Variable | Effect |
 |---|---|
 | `BLOODRAVE_RM_MAX_W=<320..3840>` | Maximum internal render width (default 1536). Lower it if frames drop. |
+| `BLOODRAVE_QUALITY=fixed` | Hold the internal resolution at the configured cap for comparison. By default the renderer adjusts detail under load and restores it gradually. Output and recording dimensions stay fixed. |
+| `BLOODRAVE_QUALITY_LOG=1` | Print changes in detail to the terminal, outside the stage and recording. |
 | `BLOODRAVE_PERF_LOG=1` | Print rolling frame-time summaries to the terminal. Diagnostic only. |
 
 For the five-minute 4K60 benchmark commands, see [`bloodrave/native/VALIDATION.md`](bloodrave/native/VALIDATION.md).
