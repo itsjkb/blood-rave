@@ -160,7 +160,7 @@ priv fn route_guidance(mut v: PerpetualVj, mut p: VjInput, mut a: AudioAnalyzer)
     if !connected || keys { v.practice.pad = false }
     if connected && (!was_pad || pad_action) { v.practice.pad = true }
     v.practice.capture = (p.flags & CAPTURING) != 0u32 || (p.flags & DROP_CANCEL) != 0u32
-    if v.touch.center != 0u32 || v.touch.panel != 0u32 || (pressed & CENTERS) != 0u32 || (p.flags & SETTINGS) != 0u32 {
+    if v.favorites.click != 0u32 || v.touch.center != 0u32 || v.touch.panel != 0u32 || (pressed & CENTERS) != 0u32 || (p.flags & SETTINGS) != 0u32 {
         route_centers(mut v, mut p, pressed, cancel)
     }
     let learn = (p.flags & LEARN) != 0u32
@@ -353,6 +353,7 @@ priv fn tick_guidance(mut v: PerpetualVj, m: AudioMetrics, dt: f32) {
     // Upper marks are for AppKit only. Disabling either option leaves
     // all six Metal uniforms and the particle simulation untouched.
     cue.marks |= (v.touch.panel << 14u32) | (v.touch.row << 16u32)
+    if v.touch.panel == FAVORITES { cue.value = v.touch.center }
     if v.touch.diamond { cue.marks |= 1u32 << 19u32 }
     if v.touch.vibrate { cue.marks |= 1u32 << 20u32 }
     if v.touch.pad_press != 0u32 { cue.marks |= 1u32 << 29u32 }

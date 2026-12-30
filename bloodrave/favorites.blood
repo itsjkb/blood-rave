@@ -1,0 +1,123 @@
+// Only destinations belong in a favorite. Zero world prevents recall, so the
+// original first scene is stored as 1. See native/vj_favorites.h.
+namespace bloodrave
+
+@repr(C)
+@derive(Copy)
+pub struct VjLook {
+    pub world: u32 = 0u32
+    pub mood: u32 = 0u32
+    pub palette: u32 = 0u32
+    pub spread: u32 = 0u32
+    pub energy: f32 = 1.0
+    pub mirror: u32 = 0u32
+    pub kaleido: u32 = 0u32
+    pub tile: u32 = 0u32
+    pub warp: u32 = 0u32
+    pub edge: u32 = 0u32
+}
+
+// AppKit only. Nothing in this structure is sent to a shader or recorder.
+@repr(C)
+pub struct VjFavorites {
+    pub slots: [VjLook; 4] = [VjLook {}; 4]
+    pub preview: VjLook = VjLook {}
+    pub slot: u32 = 0u32
+    pub page: u32 = 0u32 // browse, save, remove
+    pub result: u32 = 0u32 // 1 saved, 2 removed
+    pub write: u32 = 0u32
+    pub click: u32 = 0u32
+    pub unreadable: u32 = 0u32 // one bit per stored but unsupported look
+}
+
+priv const FAVORITES: u32 = 3u32
+priv const OPEN_FAVORITES: u32 = 1u32
+priv const CHOOSE_SLOT: u32 = 10u32
+priv const EDIT_LOOK: u32 = 20u32
+priv const CONFIRM_LOOK: u32 = 21u32
+priv const CANCEL_LOOK: u32 = 22u32
+priv const REMOVE_LOOK: u32 = 23u32
+priv const SETTING_ROW: u32 = 30u32
+
+priv fn snapshot_look(v: PerpetualVj) -> VjLook {
+    VjLook {
+        world: current_scene_target(v) + 1u32, mood: v.mood_target,
+        palette: current_palette_target(v), spread: v.color_spread, energy: v.intensity_target,
+        mirror: v.fx_mirror, kaleido: v.fx_kaleido, tile: v.fx_tile, warp: v.fx_warp, edge: v.fx_edge
+    }
+}
+
+priv fn valid_look(k: VjLook) -> bool {
+    k.world > 0u32 && k.world <= SCENE_COUNT && k.mood < MOOD_COUNT &&
+        k.palette < PALETTE_COUNT && k.spread < 4u32 && k.energy >= ENERGY_MIN && k.energy <= ENERGY_MAX &&
+        k.mirror < 3u32 && k.kaleido < 4u32 && k.tile < 3u32 && k.warp < 4u32 && k.edge <= 1u32
+}
+
+priv fn recall_look(mut v: PerpetualVj, k: VjLook) {
+    if !valid_look(k) { return }
+    // Use the regular handoff, including a pending third target mid-morph.
+    enter_manual_scene(mut v, k.world - 1u32)
+    request_mood(mut v, k.mood)
+    begin_palette_morph(mut v, k.palette, 2.5)
+    v.palette_beats = 0u64
+    if v.intensity_target != k.energy { set_energy_target(mut v, k.energy) }
+    v.color_spread = k.spread
+    v.fx_mirror = k.mirror
+    v.fx_kaleido = k.kaleido
+    v.fx_tile = k.tile
+    v.fx_warp = k.warp
+    v.fx_edge = k.edge
+    announce(mut v, SHOW_WORLD, k.world - 1u32)
+}
+
+priv fn browse_looks(mut v: PerpetualVj, d: u32, flags: u32) -> bool {
+    let click = v.favorites.click
+    let left = (d & BTN_LEFT) != 0u32 || (flags & PREVIOUS) != 0u32
+    let right = (d & BTN_RIGHT) != 0u32 || (flags & (NEXT | ACCEPT)) != 0u32
+    let up = (d & BTN_UP) != 0u32 || (flags & PREV_ROW) != 0u32
+    let down = (d & BTN_DOWN) != 0u32 || (flags & NEXT_ROW) != 0u32
+    // An ambiguous diagonal never commits a write to an adjacent slot.
+    if click == 0u32 && !left && !right && !up && !down { return false }
+    let slot = v.favorites.slot.to_u64()
+    let saved = v.favorites.slots[slot]
+    let filled = valid_look(saved)
+    v.favorites.result = 0u32
+    if v.favorites.page == 0u32 {
+        if click >= CHOOSE_SLOT && click < CHOOSE_SLOT + 4u32 {
+            v.favorites.slot = click - CHOOSE_SLOT
+        } else if up || down {
+            if up != down {
+                v.favorites.slot = (v.favorites.slot + (if up { 3u32 } else { 1u32 })) % 4u32
+            }
+        } else if click == EDIT_LOOK || (left && !right) || (!filled && ((right && !left) || click == CONFIRM_LOOK)) {
+            // Freeze once, even when Auto or a keyboard gesture changes the
+            // destination while the player is comparing the two cards.
+            v.favorites.preview = snapshot_look(v)
+            v.favorites.page = 1u32
+        } else if filled && ((right && !left) || click == CONFIRM_LOOK) {
+            recall_look(mut v, saved)
+            return true
+        }
+    } else if left || click == CANCEL_LOOK {
+        v.favorites.page = 0u32
+    } else if up || down || click == REMOVE_LOOK {
+        if filled && (up != down || click == REMOVE_LOOK) {
+            v.favorites.page = 3u32 - v.favorites.page
+        }
+    } else if right || click == CONFIRM_LOOK {
+        // A hidden confirmation must not change preferences.
+        if !v.blackout_target && v.blackout < 0.999 && v.manual_blackout < 0.999 {
+            if v.favorites.page == 2u32 && filled {
+                v.favorites.slots[slot] = VjLook {}
+                v.favorites.result = 2u32
+            } else if v.favorites.page == 1u32 && valid_look(v.favorites.preview) {
+                v.favorites.slots[slot] = v.favorites.preview
+                v.favorites.unreadable &= ~(1u32 << v.favorites.slot)
+                v.favorites.result = 1u32
+            }
+            v.favorites.write = v.favorites.result
+            v.favorites.page = 0u32
+        }
+    }
+    false
+}

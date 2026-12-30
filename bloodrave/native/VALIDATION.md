@@ -2,13 +2,70 @@
 
 > **Evidence boundary:** All automated checks and GPU matrix runs in this log were executed on an **Apple M4** (macOS 26.6.2, build `25G83`) with a **Built-in Liquid Retina Display (2880×1864)**. Physical **M5 Mac mini**, **98-inch TCL 4K60 HDR TV**, and **physical Xbox Wireless Controller** checks are **pending / blocked** on hardware and are listed separately below.
 
+## v2.7.0 · Living room playtests
+
+### Adaptive quality · fceee88a
+
+On the same Apple M4, replay 300 frames of Ferrotide → Jelly at 3840×2160 output with retained history. Hold RT, X, mirror, kaleidoscope and tile at 2.20×. Start the blend at frame 40 and release A at 140. The first fixture excludes a 120-frame Club pre-roll. The second keeps the v2.6 Jungle → Club ramp. For both fixtures the Blood frames and camera rates match the v2.6 streams byte for byte.
+
+Each trial starts with a 1536×864 scene and cleared history. Rotate v2.6, fixed and adaptive. Display uses an RGBA16Float target with 3.0 headroom. Pass adds SDR BGRA8 output. Encoder also submits to the production H.264/AAC recorder with a synthetic 48 kHz marker clock. Each cell reports **median ms / p95 ms / misses / longest miss streak** for the 180 GPU commands at frames 55–234 inclusive. A miss exceeds 1000/60 ms. Command spans can overlap. These counts measure offscreen GPU work, with display presentation still to be measured.
+
+#### Club from the first frame
+
+| Pipeline | Mode | Trial 1 | Trial 2 | Trial 3 | Widths at 299 |
+| --- | --- | --- | --- | --- | --- |
+| display | v26 | 19.076 / 25.002 / 146 / 109 | 19.13 / 24.313 / 147 / 109 | 19.947 / 24.43 / 154 / 113 | 1536 / 1536 / 1536 |
+| display | fixed | 19.791 / 25.126 / 156 / 113 | 19.618 / 24.908 / 156 / 109 | 20.156 / 23.435 / 148 / 111 | 1536 / 1536 / 1536 |
+| display | adaptive | 12.854 / 15.552 / 3 / 1 | 13.276 / 15.131 / 2 / 1 | 13.144 / 14.798 / 1 / 1 | 1088 / 1088 / 1152 |
+| pass | v26 | 22.15 / 29.257 / 180 / 180 | 22.731 / 32.491 / 180 / 180 | 23.631 / 29.511 / 180 / 180 | 1536 / 1536 / 1536 |
+| pass | fixed | 23.014 / 29.725 / 180 / 180 | 23.099 / 28.08 / 180 / 180 | 23.713 / 29.658 / 180 / 180 | 1536 / 1536 / 1536 |
+| pass | adaptive | 12.868 / 14.774 / 0 / 0 | 12.48 / 14.755 / 1 / 1 | 12.767 / 14.724 / 2 / 2 | 960 / 960 / 896 |
+| encoder | v26 | 20.905 / 32.254 / 180 / 180 | 19.829 / 25.759 / 180 / 180 | 19.765 / 27.309 / 180 / 180 | 1536 / 1536 / 1536 |
+| encoder | fixed | 23.657 / 31.065 / 180 / 180 | 25.909 / 31.157 / 180 / 180 | 25.114 / 30.16 / 180 / 180 | 1536 / 1536 / 1536 |
+| encoder | adaptive | 13.91 / 17.359 / 15 / 10 | 14.705 / 17.031 / 18 / 5 | 15.037 / 17.173 / 16 / 4 | 768 / 768 / 768 |
+
+#### Original v2.6 mood ramp
+
+| Pipeline | Mode | Trial 1 | Trial 2 | Trial 3 | Widths at 299 |
+| --- | --- | --- | --- | --- | --- |
+| display | v26 | 16.562 / 20.549 / 87 / 31 | 18.731 / 22.451 / 150 / 42 | 18.381 / 22.968 / 164 / 67 | 1536 / 1536 / 1536 |
+| display | fixed | 16.949 / 20.591 / 100 / 31 | 19.927 / 24.473 / 160 / 47 | 18.726 / 22.758 / 156 / 43 | 1536 / 1536 / 1536 |
+| display | adaptive | 11.758 / 14.048 / 0 / 0 | 11.806 / 14.817 / 0 / 0 | 11.8 / 14.735 / 1 / 1 | 1216 / 1216 / 1152 |
+| pass | v26 | 21.049 / 27.116 / 180 / 180 | 22.061 / 28.597 / 180 / 180 | 23.172 / 27.523 / 180 / 180 | 1536 / 1536 / 1536 |
+| pass | fixed | 22.103 / 29.265 / 180 / 180 | 22.19 / 27.022 / 180 / 180 | 23.242 / 27.575 / 180 / 180 | 1536 / 1536 / 1536 |
+| pass | adaptive | 12.102 / 14.219 / 0 / 0 | 12.299 / 14.325 / 0 / 0 | 12.282 / 14.504 / 0 / 0 | 960 / 960 / 896 |
+| encoder | v26 | 22.351 / 28.267 / 180 / 180 | 21.057 / 23.764 / 180 / 180 | 19.696 / 23.251 / 180 / 180 | 1536 / 1536 / 1536 |
+| encoder | fixed | 22.08 / 26.333 / 180 / 180 | 20.056 / 23.825 / 180 / 180 | 24.133 / 28.54 / 180 / 180 | 1536 / 1536 / 1536 |
+| encoder | adaptive | 14.496 / 17.708 / 15 / 4 | 14.197 / 16.537 / 8 / 3 | 14.279 / 16.838 / 11 / 6 | 832 / 768 / 768 |
+
+#### Paced recording and visual checks
+
+With up to three commands in flight, three adaptive and three fixed recording runs each wrote all 5,040 submitted frames. Packet gaps above 25 ms numbered 3, 2, 1 for adaptive and 67, 218, 113 for fixed. The adaptive runs regained full detail 9.067, 6.455 and 3.618 seconds after frame 540. All three held 1536×864 for frames 1440–5039. Intermittent overload with only one earlier command pending can still take time to trigger a cut. Full detail and uninterrupted 60 Hz presentation are not guaranteed.
+
+- All 91 dark checks across 13 sizes gave exact zero RGB in all 4K pixels on both targets. The checks cover full LT, manual blackout and simulated Live Only silence. Another 26 lit frames checked recovery. Both targets matched v2.6 in fixed mode at nine sampled frames per fixture.
+- The renderer retained the preceding feedback texture across size changes. The Ferrotide sky held its structure in matched frames. Fine stars soften at the floor. Suspension road lines still shimmer and the apparent water direction in Neon Orbital Cave remains ambiguous at high energy even with fixed detail.
+- The local adaptive package keeps the 54 timing windows, longer runs, visual readbacks, clips and test harness separately from the combined build.
+
+### Favorites and adaptive quality · 7cea43af
+
+The combined playtest adds a 224-byte CPU-only favorites record. It preserves the stage and capture layouts, renderer quality policy and Metal source from the adaptive playtest. The timing tables above describe the first build. Blood check and lint completed with the two existing large-copy advisories. Fresh default and native suites each passed all 171 tests. The GameController mock, adaptive policy tests and AppKit gallery ran locally at 1080p and 4K for panel layout.
+
+- At 30, 60 and 120 Hz the two-button shortcut admits a held A across recall and releases one impact. Tests exercise the reverse center order, early release, held directions, stale reconnect, blackouts, keyboard and pointer handoff, manual targets, replacement, removal, cancellation and Auto return.
+- Fourteen launches of an instrumented main loop with a private preferences domain exercised the real storage and panel bridge. They include a mid-blend save while the live destination changed, recall after restart, removal, a missing energy field and a future version. Each unreadable record survived opening, leaving and cancellation across processes. Confirmed replacement changed only the selected record. The independent review also checked focus loss, disconnect and forced exit.
+- Two 300-frame runs with simulated input and audio produced identical 420-byte frames and camera rates, one with Favorites closed and one showing the list, Replace and Remove. Replays used the same forced internal-size sequence through twelve reductions and restorations. The full 4K display and SDR recording targets matched by SHA-256 on every frame before encoding (600 comparisons). Panel and recording tests use separate processes. The offscreen renderer replays the stage output from the panel exercise.
+- Both 4K H.264/AAC recordings wrote all 300 frames with zero reported drops. Open had 4 packet gaps above 25 ms (maximum 45 ms, p95 23.33 ms). Closed had 1 (maximum 33.33 ms, p95 21.67 ms). The three synthetic marker offsets were +5.04, +1.71, +3.37 ms open and +4.02, +9.02, +4.02 ms closed. H.264 is lossy. Five of 300 corresponding decoded frames matched by hash at 960×540, with a minimum PSNR of 41.22 dB over the sequence. The 45 ms gap occurred between frames 2 and 3 at startup. Its cause is unknown. The encoder replay ran without the panel. Opening Favorites during live recording still needs measurement. This serial test checks isolation. The paced recording measurements are separate.
+
+### Pending living room checks
+
+Use the physical Xbox controller, live music, M5 Mac mini and 98-inch TCL at 4K60 HDR. Assess the center-button grip with a held voice, full-screen presentation, EDR highlights and black levels, road shimmer, Cave water and perceived changes in detail. With labels off, record uncertain energy pairs by mood and stop in Jelly, Groove, Eclipse, Laser, Flux, Suspension and Pendulum. Compare manual and Auto on sparse drums and interrupted breakdowns, then inspect playback for pacing, sync and clean frames.
+
 ## v2.6.0 · Live controls and Auto-VJ
 
 On Apple M4, the offscreen Metal probe passed all 1,035 settings, 506 directed endpoints and three Neon Tunnel reversals into Freefall. The frame-65 comparison with solo Neon Tunnel had zero mean RGB difference. Controller feedback on and off produced identical captures over 8,640 frames per run.
 
 Across 1,840 adjacent energy comparisons at 192×108, every pair differed in motion. In 34 pairs the higher stop had equal or lower mean frame-to-frame pixel change. Confirm perceived direction from the couch with labels hidden, especially in quiet Jelly, Groove and Eclipse.
 
-The stacked Ferrotide → Jelly test at 2.20× used 1536×864 internally and 3840×2160 output. Across three runs, 452 of 540 frames exceeded 16.67 ms. A separate run with the recording pass enabled exceeded it on 180 of 180 frames, without encoding. See the [next milestone](../../docs/v2.7.0-brief.md) for the comparison plan.
+The stacked Ferrotide → Jelly test at 2.20× used 1536×864 internally and 3840×2160 output. Across three runs, 452 of 540 frames exceeded 16.67 ms. A separate run with the recording pass enabled exceeded it on 180 of 180 frames, without encoding. See the [v2.7 brief](../../docs/v2.7.0-brief.md) for the comparison plan.
 
 ---
 

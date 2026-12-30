@@ -9,6 +9,8 @@
 
 #include "vj_abi.h"
 #include "vj_flight.h"
+#include "vj_quality.h"
+#include "vj_favorites.h"
 #include "vj_shaders_inc.h"
 
 #import <AppKit/AppKit.h>
@@ -31,6 +33,7 @@ typedef struct VjParticle {
 @interface VjMetalView : NSView
 @property (nonatomic, assign) VjInput pendingInput;
 @property (nonatomic, assign) BOOL learning;
+@property (nonatomic, assign) uint32_t panelClick;
 - (void)guideCommand:(uint32_t)flag;
 @property (nonatomic, assign) float pointerX;
 @property (nonatomic, assign) float pointerY;
@@ -173,6 +176,7 @@ static uint32_t faceKey(NSEvent *event) {
     _pendingInput.flags |= flag;
     [self.window makeFirstResponder:self];
 }
+- (void)favorites:(id)sender { (void)sender; self.panelClick = VJ_OPEN_FAVORITES; [self.window makeFirstResponder:self]; }
 - (void)learn:(id)sender { (void)sender; [self guideCommand:VJ_LEARN]; }
 - (void)assist:(id)sender { (void)sender; [self guideCommand:VJ_ASSIST]; }
 
@@ -405,6 +409,22 @@ static struct {
     FlightState flight;
 } g_vj;
 
+// Completion handlers run on a Metal queue. Only scalar timing and size
+// decisions cross threads. All texture ownership stays on the render thread.
+static os_unfair_lock detailLock = OS_UNFAIR_LOCK_INIT;
+static VjQuality detail;
+static uint64_t submission;
+// Protected by detailLock. Count work we actually submitted, including
+// callbacks still pending when a drawable or quality epoch changes.
+static uint32_t pendingFrames;
+static BOOL qualityLog;
+
+static void suspend_quality(void) {
+    os_unfair_lock_lock(&detailLock);
+    vj_quality_pause(&detail);
+    os_unfair_lock_unlock(&detailLock);
+}
+
 static float current_edr_headroom(void) {
     NSScreen *scr = g_vj.window ? g_vj.window.screen : [NSScreen mainScreen];
     if (!scr) scr = [NSScreen mainScreen];
@@ -488,8 +508,8 @@ static void record_frame_interval(double dtSec, uint32_t outW, uint32_t outH) {
     float p50 = sorted[n / 2u];
     float p95 = sorted[(uint32_t)((double)(n - 1u) * 0.95)];
     float p99 = sorted[(uint32_t)((double)(n - 1u) * 0.99)];
-    uint32_t rmW = g_vj.hdrTex[0] ? (uint32_t)g_vj.hdrTex[0].width : 0u;
-    uint32_t rmH = g_vj.hdrTex[0] ? (uint32_t)g_vj.hdrTex[0].height : 0u;
+    uint32_t rmW = g_vj.hdrTex[g_vj.hdrIdx] ? (uint32_t)g_vj.hdrTex[g_vj.hdrIdx].width : 0u;
+    uint32_t rmH = g_vj.hdrTex[g_vj.hdrIdx] ? (uint32_t)g_vj.hdrTex[g_vj.hdrIdx].height : 0u;
     fprintf(stderr,
             "bloodrave: perf mean=%.2f fps (%.2f ms) p50=%.2f p95=%.2f p99=%.2f ms rm=%ux%u out=%ux%u rec=%d edr=%.2f\n",
             meanFps, meanMs, p50, p95, p99, rmW, rmH, outW, outH, vj_rec_is_active(), g_vj.edrHeadroom);
@@ -525,6 +545,8 @@ typedef struct VjPacingState {
     uint32_t lastRmH;
     uint32_t lastOutW;
     uint32_t lastOutH;
+    uint32_t internalChanges;
+    uint32_t minRmW, minRmH;
     BOOL mixedSize;
     BOOL leftFullscreen;
     BOOL mixedRecState;
@@ -729,7 +751,7 @@ static void vj_pacing_emit_report_locked(const char *reason) {
             "bloodrave: PACING_REPORT reason=%s label=%s target_s=%.1f actual_s=%.3f samples=%u "
             "callbacks=%llu invalid=%llu overflow=%llu mean_fps=%.2f mean_ms=%.3f p50_ms=%.3f "
             "p95_ms=%.3f p99_ms=%.3f max_ms=%.3f first_rm=%ux%u rm=%ux%u first_out=%ux%u out=%ux%u "
-            "mixed_size=%d left_fullscreen=%d rec=%s rec_requested=%d rec_start_failed=%d "
+            "min_rm=%ux%u internal_changes=%u mixed_size=%d left_fullscreen=%d rec=%s rec_requested=%d rec_start_failed=%d "
             "rec_frames=%llu nonrec_frames=%llu edr=%.2f pacing_ok=%d pacing_fail_reasons=%s verdict=%s\n",
             reason ? reason : "end", g_pacing.label, g_pacing.targetSec, spanSec, n,
             (unsigned long long)g_pacing.totalCallbacks,
@@ -738,7 +760,7 @@ static void vj_pacing_emit_report_locked(const char *reason) {
             meanFps, meanMs, p50, p95, p99, maxMs,
             g_pacing.firstRmW, g_pacing.firstRmH, g_pacing.lastRmW, g_pacing.lastRmH,
             g_pacing.firstOutW, g_pacing.firstOutH, g_pacing.lastOutW, g_pacing.lastOutH,
-            g_pacing.mixedSize ? 1 : 0,
+            g_pacing.minRmW, g_pacing.minRmH, g_pacing.internalChanges, g_pacing.mixedSize ? 1 : 0,
             g_pacing.leftFullscreen ? 1 : 0,
             recState, g_pacing.recRequested ? 1 : 0, g_pacing.recStartFailed ? 1 : 0,
             (unsigned long long)g_pacing.recActiveFrames,
@@ -776,9 +798,9 @@ static void vj_pacing_record_sample(
         g_pacing.firstRmH = rmH;
         g_pacing.firstOutW = outW;
         g_pacing.firstOutH = outH;
-    } else if (rmW != g_pacing.firstRmW || rmH != g_pacing.firstRmH ||
-               outW != g_pacing.firstOutW || outH != g_pacing.firstOutH) {
-        g_pacing.mixedSize = YES;
+    } else {
+        if (rmW != g_pacing.lastRmW || rmH != g_pacing.lastRmH) g_pacing.internalChanges++;
+        if (outW != g_pacing.firstOutW || outH != g_pacing.firstOutH) g_pacing.mixedSize = YES;
     }
     if (g_pacing.require4kFs) {
         if (outW != 3840u || outH != 2160u) {
@@ -795,6 +817,11 @@ static void vj_pacing_record_sample(
         g_pacing.mixedRecState = YES;
     }
 
+    // Keep a real pair from the smallest presented internal pixel count.
+    if (!g_pacing.totalCallbacks || (uint64_t)rmW * rmH < (uint64_t)g_pacing.minRmW * g_pacing.minRmH) {
+        g_pacing.minRmW = rmW;
+        g_pacing.minRmH = rmH;
+    }
     g_pacing.totalCallbacks++;
     g_pacing.lastRmW = rmW;
     g_pacing.lastRmH = rmH;
@@ -994,7 +1021,7 @@ static void build_hud_overlay(VjMetalView *parent) {
     g_vj.sceneLabel      = make_hud_label(monoBold,  [NSColor colorWithWhite:0.96 alpha:1.0], NSTextAlignmentCenter);
     g_vj.perfLabel       = make_hud_label(monoMed,   [NSColor colorWithWhite:0.74 alpha:1.0], NSTextAlignmentRight);
     g_vj.hintLabel       = make_hud_label(hintFont,  [NSColor colorWithWhite:0.65 alpha:1.0], NSTextAlignmentCenter);
-    g_vj.hintLabel.stringValue = @"Space Drop · D Pulse · S Scatter · A Color · Hold View for controls · [O] Settings · [R] Rec · [H] Hide";
+    g_vj.hintLabel.stringValue = @"Hold View for controls · Hold View + Menu for Favorites · [O] Settings · [R] Rec · [H] Hide";
 
     NSStackView *topRow = [NSStackView stackViewWithViews:@[g_vj.audioLabel, g_vj.moodEnergyLabel, g_vj.sceneLabel, g_vj.perfLabel]];
     topRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
@@ -1078,6 +1105,7 @@ static void build_hud_overlay(VjMetalView *parent) {
 
     g_vj.assistBtn = make_hud_btn(@"[J] Off", parent, @selector(assist:));
     NSStackView *help = [NSStackView stackViewWithViews:@[
+        make_hud_btn(@"Favorites", parent, @selector(favorites:)),
         make_hud_btn(@"[G] Learn", parent, @selector(learn:)), g_vj.assistBtn, g_vj.hintLabel
     ]];
     help.orientation = NSUserInterfaceLayoutOrientationHorizontal;
@@ -1289,37 +1317,27 @@ static void update_hud_text(const VjFrame *u) {
 static void ensure_hdr_textures(uint32_t outW, uint32_t outH) {
     if (outW < 64) outW = 64;
     if (outH < 64) outH = 64;
-    // Cap internal 3D raymarch resolution (default 1536px wide, tunable via BLOODRAVE_RM_MAX_W)
-    // so fullscreen 4K60 stays smooth while compositing crisp at full drawable resolution.
-    uint32_t maxRmW = 1536u;
-    const char *rmEnv = getenv("BLOODRAVE_RM_MAX_W");
-    if (rmEnv && rmEnv[0] != '\0') {
-        int parsed = atoi(rmEnv);
-        if (parsed >= 320 && parsed <= 3840) {
-            maxRmW = (uint32_t)parsed;
-        }
-    }
-    uint32_t rmW = outW;
-    uint32_t rmH = outH;
-    if (rmW > maxRmW) {
-        double scale = (double)maxRmW / (double)rmW;
-        rmW = maxRmW;
-        rmH = (uint32_t)((double)rmH * scale);
-        if (rmH < 64) rmH = 64;
-    }
     if (g_vj.texW == outW && g_vj.texH == outH && g_vj.hdrTex[0] && g_vj.hdrTex[1] && g_vj.recordTex) {
         return;
     }
-    MTLTextureDescriptor *desc = [MTLTextureDescriptor
-        texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
-                                     width:rmW
-                                    height:rmH
-                                 mipmapped:NO];
-    desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-    desc.storageMode = MTLStorageModePrivate;
-    g_vj.hdrTex[0] = [g_vj.device newTextureWithDescriptor:desc];
-    g_vj.hdrTex[1] = [g_vj.device newTextureWithDescriptor:desc];
-
+    const char *env = getenv("BLOODRAVE_RM_MAX_W");
+    int parsed = env ? atoi(env) : 0;
+    uint32_t cap = parsed >= 320 && parsed <= 3840 ? (uint32_t)parsed : 1536u;
+    if (cap > outW) cap = outW;
+    const char *mode = getenv("BLOODRAVE_QUALITY");
+    const char *log = getenv("BLOODRAVE_QUALITY_LOG");
+    qualityLog = log && *log && *log != '0';
+    os_unfair_lock_lock(&detailLock);
+    vj_quality_start(&detail, cap, !mode || strcmp(mode,"fixed"));
+    os_unfair_lock_unlock(&detailLock);
+    // Only a cold start needs an empty history. Across a drawable resize
+    // the previous image remains a valid normalized feedback source too.
+    BOOL cold = !g_vj.hdrTex[0] || !g_vj.hdrTex[1];
+    if (cold) {
+        uint32_t h = vj_quality_height(cap,outW,outH);
+        for (int i=0; i<2; ++i) g_vj.hdrTex[i] = vj_quality_target(g_vj.device,nil,cap,h);
+        if (!g_vj.hdrTex[0] || !g_vj.hdrTex[1]) return;
+    }
     MTLTextureDescriptor *rdesc = [MTLTextureDescriptor
         texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                      width:outW
@@ -1331,6 +1349,7 @@ static void ensure_hdr_textures(uint32_t outW, uint32_t outH) {
 
     g_vj.texW = outW;
     g_vj.texH = outH;
+    if (!cold) return;
 
     id<MTLCommandBuffer> cb = [g_vj.queue commandBuffer];
     for (int i = 0; i < 2; i++) {
@@ -1653,6 +1672,38 @@ int32_t vj_poll_events(VjInput *out) {
     }
 }
 
+// Keep the panel outside the Metal, gamepad and capture contracts.
+uint32_t vj_panel_click(void) {
+    uint32_t click = g_vj.view.panelClick;
+    g_vj.view.panelClick = 0;
+    return click;
+}
+
+void vj_load_favorites(VjFavorites *out) {
+    @autoreleasepool {
+        *out = (VjFavorites){0};
+        for (unsigned i=0;i<4;i++) {
+            id record = [g_vj.preferences objectForKey:lookKey(i)];
+            out->slots[i] = readLook(record);
+            if (record && !out->slots[i].world) out->unreadable |= 1u << i;
+        }
+    }
+}
+
+void vj_present_favorites(const VjFavorites *looks) {
+    if (looks->slot >= 4 || looks->page > 2) return;
+    @autoreleasepool {
+        if (looks->write == 1) {
+            NSDictionary *record = lookRecord(looks->slots[looks->slot]);
+            if (readLook(record).world)
+                [g_vj.preferences setObject:record forKey:lookKey(looks->slot)];
+        } else if (looks->write == 2) {
+            [g_vj.preferences removeObjectForKey:lookKey(looks->slot)];
+        }
+        g_vj.guidance.favorites = *looks;
+    }
+}
+
 void vj_present_cue(const VjCue *cue) {
     @autoreleasepool {
         g_vj.view.learning = cue->lesson != 0 || VJ_PANEL(*cue);
@@ -1676,11 +1727,33 @@ int32_t vj_render_frame(const VjFrame *frame, float auto_rate) {
         id<CAMetalDrawable> drawable = [g_vj.layer nextDrawable];
         if (!drawable) {
             g_vj.drawableNilCount++;
+            suspend_quality();
             return 0;
         }
         uint32_t w = (uint32_t)drawable.texture.width;
         uint32_t h = (uint32_t)drawable.texture.height;
         ensure_hdr_textures(w, h);
+        if (!g_vj.hdrTex[0] || !g_vj.hdrTex[1]) return -1;
+        double frameNow = CACurrentMediaTime();
+        if (frameNow - g_vj.lastFrameHostTime > .25) suspend_quality();
+        os_unfair_lock_lock(&detailLock);
+        VjQuality current = detail;
+        os_unfair_lock_unlock(&detailLock);
+        uint64_t epoch = current.epoch, serial = ++submission;
+        uint32_t prevIdx = g_vj.hdrIdx;
+        uint32_t currIdx = 1u - prevIdx;
+        uint32_t internalW = vj_quality_width(&current);
+        uint32_t internalH = vj_quality_height(internalW, g_vj.texW, g_vj.texH);
+        id<MTLTexture> target = vj_quality_target(g_vj.device, g_vj.hdrTex[currIdx], internalW, internalH);
+        if (target) g_vj.hdrTex[currIdx] = target;
+        if (qualityLog && (serial == 1 || !target || g_vj.hdrTex[prevIdx].width != g_vj.hdrTex[currIdx].width)) {
+            fprintf(stderr, "bloodrave: quality frame=%llu level=%u internal=%lux%lu out=%ux%u gpu_ms=%.3f reason=%s\n",
+                (unsigned long long)serial, current.step, (unsigned long)g_vj.hdrTex[currIdx].width,
+                (unsigned long)g_vj.hdrTex[currIdx].height, w, h, current.ms,
+                !target ? "allocation_failed" : current.ms == 0 ? "start" :
+                internalW < g_vj.hdrTex[prevIdx].width ? "load" : "recovery");
+        }
+        g_vj.hdrIdx = currIdx;
 
         VjFrame u = *frame;
         u.width = (float)w;
@@ -1693,7 +1766,6 @@ int32_t vj_render_frame(const VjFrame *frame, float auto_rate) {
         }
         [g_vj.guidance positionAbove:g_vj.hudBar];
 
-        double frameNow = CACurrentMediaTime();
         if (g_vj.lastFrameHostTime > 0.0) {
             record_frame_interval(frameNow - g_vj.lastFrameHostTime, w, h);
         }
@@ -1709,8 +1781,8 @@ int32_t vj_render_frame(const VjFrame *frame, float auto_rate) {
         if (diagOn && (frameNow - g_vj.lastDiagTime) >= 1.0) {
             g_vj.lastDiagTime = frameNow;
             BOOL isFsDiag = g_vj.window && ((g_vj.window.styleMask & NSWindowStyleMaskFullScreen) != 0);
-            uint32_t rmW = g_vj.hdrTex[0] ? (uint32_t)g_vj.hdrTex[0].width : 0u;
-            uint32_t rmH = g_vj.hdrTex[0] ? (uint32_t)g_vj.hdrTex[0].height : 0u;
+            uint32_t rmW = g_vj.hdrTex[g_vj.hdrIdx] ? (uint32_t)g_vj.hdrTex[g_vj.hdrIdx].width : 0u;
+            uint32_t rmH = g_vj.hdrTex[g_vj.hdrIdx] ? (uint32_t)g_vj.hdrTex[g_vj.hdrIdx].height : 0u;
             fprintf(stderr,
                     "bloodrave: diag_render blackout=%.3f energy=%.3f in_lvl=%.3f src=%u mode=%u "
                     "edr=%.2f nil_drawables=%llu gpu_err=%llu rm=%ux%u out=%ux%u rec=%d hud=%u fs=%d sleep_lock=%d\n",
@@ -1721,9 +1793,6 @@ int32_t vj_render_frame(const VjFrame *frame, float auto_rate) {
                     isFsDiag ? 1 : 0, g_vj.sleepActivity ? 1 : 0);
         }
 
-        uint32_t prevIdx = g_vj.hdrIdx;
-        uint32_t currIdx = 1u - prevIdx;
-        g_vj.hdrIdx = currIdx;
 
         id<MTLCommandBuffer> cb = [g_vj.queue commandBuffer];
 
@@ -1829,7 +1898,18 @@ int32_t vj_render_frame(const VjFrame *frame, float auto_rate) {
             }];
         }
 
+        bool track = current.limit && target;
+        // The renderer evaluates both worlds only inside a morph. Never
+        // change the duration, director state or the frame supplied by Blood.
+        bool blending = u.scene_a != u.scene_b && u.scene_morph > 0 && u.scene_morph < 1;
+        __block uint32_t pending = 0;
         [cb addCompletedHandler:^(id<MTLCommandBuffer> _Nonnull completed) {
+            bool valid = track && completed.status == MTLCommandBufferStatusCompleted;
+            double ms = valid ? (completed.GPUEndTime - completed.GPUStartTime) * 1000. : 0;
+            os_unfair_lock_lock(&detailLock);
+            --pendingFrames;
+            if (valid) vj_quality_complete(&detail,epoch,serial,ms,blending,pending);
+            os_unfair_lock_unlock(&detailLock);
             if (completed.status == MTLCommandBufferStatusError) {
                 uint64_t errs = atomic_fetch_add_explicit(&g_vj.gpuErrorCount, 1u, memory_order_relaxed) + 1u;
                 if (errs <= 5u || (errs % 60u) == 0u) {
@@ -1840,6 +1920,10 @@ int32_t vj_render_frame(const VjFrame *frame, float auto_rate) {
             }
         }];
         [cb presentDrawable:drawable];
+        // Take the count after encoding and exclude this command itself.
+        os_unfair_lock_lock(&detailLock);
+        pending = pendingFrames++;
+        os_unfair_lock_unlock(&detailLock);
         [cb commit];
         return 0;
     }
@@ -1896,6 +1980,7 @@ void vj_close_window(void) {
         }
         g_vj.view = nil;
         g_vj.delegate = nil;
+        suspend_quality();
         g_vj.hdrTex[0] = nil;
         g_vj.hdrTex[1] = nil;
         g_vj.recordTex = nil;
