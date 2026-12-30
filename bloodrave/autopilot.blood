@@ -1,11 +1,11 @@
 /// Perpetual Auto-VJ Autopilot: choreographs an endless, musically synchronized
-/// nightclub show across 12 3D worlds, 8 HDR palettes, 4 moods, 9 energy levels,
+/// nightclub show across 23 worlds, 8 HDR palettes, 5 moods, 9 energy levels,
 /// stacked FX, and full Xbox controller + keyboard/mouse performance gestures.
 namespace bloodrave
 
-priv const SCENE_COUNT: u32 = 12u32
+priv const SCENE_COUNT: u32 = 23u32
 priv const PALETTE_COUNT: u32 = 8u32
-priv const MOOD_COUNT: u32 = 4u32
+priv const MOOD_COUNT: u32 = 5u32
 priv const PI: f32 = 3.1415927
 
 // Gamepad button bit positions in VjInput.{held, pressed, released}
@@ -71,7 +71,7 @@ pub struct VjInput {
     pub pressed: u32 = 0u32
     pub released: u32 = 0u32
     pub connected: u32 = 0u32
-    // 0 = none, 1..4 = keyboard mood selection (Jungle, Lounge, Club, Industrial)
+    // 0 = none, 1..5 = keyboard mood selection (Jungle, Beach, Lounge, Club, Warehouse)
     pub mood_request: u32 = 0u32
     pub key_faces: u32 = 0u32
     pub modifiers: u32 = 0u32
@@ -127,8 +127,8 @@ pub struct VjFrame {
 
     pub pulse_hist: [f32; 32] = [0.0; 32]
     pub pulse_head: u32 = 0u32
-    pub recording: u32 = 0u32
-    pub rec_sec: f32 = 0.0
+    pub passage: f32 = 0.0
+    pub hand_roll: f32 = 0.0
     pub fx_flags: u32 = 0u32
 
     // Appended instrument outputs (exact C/Blood/Metal layout match)
@@ -136,8 +136,8 @@ pub struct VjFrame {
     pub bloom_gain: f32 = 1.0
     pub particle_accent: f32 = 0.0
     pub invert_pulse: f32 = 0.0
-    // Jungle, Lounge, Club, Industrial — each 0..1, sum == 1
-    pub mood_weights: [f32; 4] = [1.0, 0.0, 0.0, 0.0]
+    // Jungle, Beach, Lounge, Club, Warehouse — each 0..1, sum == 1
+    pub mood_weights: [f32; 5] = [1.0, 0.0, 0.0, 0.0, 0.0]
     pub drop_direction: f32 = 0.0
     pub drop_reveal: f32 = 0.0
     pub drop_overdrive: f32 = 0.0
@@ -176,10 +176,10 @@ pub struct PerpetualVj {
     pub current_bpm_x10: u32 = 1280u32
     pub current_audio_source: u32 = 2u32
 
-    // 4 moods: 0=Jungle, 1=Lounge, 2=Club, 3=Industrial
+    // 5 moods: 0=Jungle, 1=Beach, 2=Lounge, 3=Club, 4=Warehouse
     pub mood_target: u32 = 0u32
-    pub mood_weights: [f32; 4] = [1.0, 0.0, 0.0, 0.0]
-    pub mood_start_weights: [f32; 4] = [1.0, 0.0, 0.0, 0.0]
+    pub mood_weights: [f32; 5] = [1.0, 0.0, 0.0, 0.0, 0.0]
+    pub mood_start_weights: [f32; 5] = [1.0, 0.0, 0.0, 0.0, 0.0]
     pub mood_progress: f32 = 1.0
     pub mood_transitioning: bool = false
     pub mood_duration_sec: f32 = 2.0
@@ -261,6 +261,10 @@ pub struct PerpetualVj {
     // Smooth L3 recenter roll easing (S3)
     pub roll_recentering: bool = false
 
+    // Level horizons in the five rooms. Only deliberate stick turns persist.
+    pub gate_depth: f32 = 0.0
+    pub manual_roll: f32 = 0.0
+    pub level_horizon: bool = false
     // Momentary instrument pulses
     pub zoom: f32 = 1.0
     pub bloom_gain: f32 = 1.0
@@ -396,7 +400,7 @@ priv fn request_mood(mut vj: PerpetualVj, mood_idx: u32) {
         return
     }
     let beat_sec = beat_duration_sec(vj.current_bpm_x10, vj.current_audio_source)
-    for i in 0..4u64 {
+    for i in 0..5u64 {
         vj.mood_start_weights[i] = vj.mood_weights[i]
     }
     vj.mood_target = target
@@ -431,30 +435,66 @@ priv fn enter_manual_scene(mut vj: PerpetualVj, target: u32) {
 }
 
 @budget(max_heap_allocs: 0)
+priv fn favored_count_for_mood(mood: u32) -> u32 {
+    // 8/8/8/8/9 entries for Jungle/Beach/Lounge/Club/Warehouse
+    if mood == 4u32 { 9u32 } else { 8u32 }
+}
+
+@budget(max_heap_allocs: 0)
 priv fn favored_world_for_mood(mood: u32, slot: u32) -> u32 {
-    let s = slot % 4u32
+    let s = slot % favored_count_for_mood(mood)
+    if mood == 1u32 {
+        // Beach favors flowing surfaces and the low sun of Eclipse.
+        if s == 0u32 { return 5u32 }
+        if s == 1u32 { return 10u32 }
+        if s == 2u32 { return 11u32 }
+        if s == 4u32 { return 14u32 }
+        if s == 5u32 { return 13u32 }
+        if s == 6u32 { return 17u32 }
+        if s == 7u32 { return 21u32 }
+        return 4u32
+    }
+    // Append original worlds per mood (17=Suspension, 18=Ferrotide,
+    // 19=Pendulum, 20=Stepwell, 21=Groove), retaining the four classic
+    // and two neon preferences.
+    if s >= 6u32 {
+        if mood == 0u32 { return if s == 6u32 { 20u32 } else { 18u32 } }
+        if mood == 2u32 { return if s == 6u32 { 19u32 } else { 20u32 } }
+        if mood == 3u32 { return if s == 6u32 { 17u32 } else { 21u32 } }
+        // Warehouse (4): 9 entries (+ Ferrotide, Pendulum, Suspension)
+        if s == 6u32 { return 18u32 }
+        if s == 7u32 { return 19u32 }
+        return 17u32
+    }
+    // Two extra choices per mood, retaining the four original preferences.
+    if s >= 4u32 {
+        if mood == 0u32 { return if s == 4u32 { 14u32 } else { 16u32 } }
+        if mood == 2u32 { return if s == 4u32 { 16u32 } else { 14u32 } }
+        if mood == 3u32 { return if s == 4u32 { 13u32 } else { 16u32 } }
+        return if s == 4u32 { 12u32 } else { 15u32 }
+    }
     if mood == 0u32 {
-        // Tulum Jungle: coral, mycelium, jelly, fluxfield
+        // Jungle: coral, mycelium, jelly, fluxfield
         if s == 0u32 { return 5u32 }
         if s == 1u32 { return 7u32 }
         if s == 2u32 { return 4u32 }
         return 10u32
     }
-    if mood == 1u32 {
-        // Velvet Lounge: nebula, vortex, jelly, eclipse
+    if mood == 2u32 {
+        // Lounge: nebula, vortex, jelly, eclipse
         if s == 0u32 { return 6u32 }
         if s == 1u32 { return 3u32 }
         if s == 2u32 { return 4u32 }
         return 11u32
     }
-    if mood == 2u32 {
-        // Vegas Club: laser_stage, tunnel, fractal, vortex
+    if mood == 3u32 {
+        // Club: laser_stage, tunnel, fractal, vortex
         if s == 0u32 { return 8u32 }
         if s == 1u32 { return 0u32 }
         if s == 2u32 { return 1u32 }
         return 3u32
     }
-    // Berghain Industrial: circuit, lattice, eclipse, tunnel
+    // Warehouse: circuit, lattice, eclipse, tunnel
     if s == 0u32 { return 9u32 }
     if s == 1u32 { return 2u32 }
     if s == 2u32 { return 11u32 }
@@ -466,8 +506,9 @@ priv fn pick_auto_world(mut vj: PerpetualVj) -> u32 {
     let r = next_rand(mut vj)
     if (r % 4u32) != 0u32 {
         // 75%: favor matching worlds for the active mood
-        let start = (r >> 2u32) % 4u32
-        for k in 0..4u32 {
+        let count = favored_count_for_mood(vj.mood_target)
+        let start = (r >> 2u32) % count
+        for k in 0..count {
             let candidate = favored_world_for_mood(vj.mood_target, start + k)
             if candidate != vj.scene_a {
                 return candidate
@@ -763,6 +804,7 @@ priv fn recenter_camera(mut vj: PerpetualVj, inp: VjInput) {
     vj.pad_ry_target = 0.0
     vj.pad_rx = 0.0
     vj.roll_recentering = true
+    vj.level_horizon = true
 }
 
 @budget(max_heap_allocs: 0)
@@ -892,15 +934,15 @@ pub fn PerpetualVj.apply_input(mut vj: PerpetualVj, input: VjInput, mut audio: A
         vj.scatter = Envelope {}
         vj.coat = Envelope {}
     }
-    // Keyboard mood selection (1..4 = Jungle, Lounge, Club, Industrial)
-    if inp.mood_request >= 1u32 && inp.mood_request <= 4u32 {
+    // Keyboard mood selection (1..5 = Jungle, Beach, Lounge, Club, Warehouse)
+    if inp.mood_request >= 1u32 && inp.mood_request <= MOOD_COUNT {
         request_mood(mut vj, inp.mood_request - 1u32)
     }
 
     // Keyboard scene controls
     if inp.scene_key == 0i32 {
         resume_auto_vj(mut vj)
-    } else if inp.scene_key >= 1i32 && inp.scene_key <= 12i32 {
+    } else if inp.scene_key >= 1i32 && inp.scene_key.to_u32() <= SCENE_COUNT {
         enter_manual_scene(mut vj, (inp.scene_key - 1i32).to_u32())
     }
 
@@ -1039,26 +1081,26 @@ pub fn PerpetualVj.step(
     vj.current_bpm_x10 = m.bpm_x10
     vj.current_audio_source = m.audio_source
 
-    // Update persistent 4-mood blend weights (sum strictly == 1.0, each in [0, 1])
+    // Update persistent 5-mood blend weights (sum strictly == 1.0, each in [0, 1])
     if vj.mood_transitioning {
         let dur = if vj.mood_duration_sec > 0.001 { vj.mood_duration_sec } else { 2.0 }
         vj.mood_progress = clamp_f32(vj.mood_progress + dt / dur, 0.0, 1.0)
         let t = smoothstep01(vj.mood_progress)
         let sum: f32 = 0.0
-        for i in 0..4u64 {
+        for i in 0..5u64 {
             let goal: f32 = if i.to_u32() == vj.mood_target { 1.0 } else { 0.0 }
             let val = clamp_f32(vj.mood_start_weights[i] + (goal - vj.mood_start_weights[i]) * t, 0.0, 1.0)
             vj.mood_weights[i] = val
             sum += val
         }
         if vj.mood_progress >= 1.0 {
-            for i in 0..4u64 {
+            for i in 0..5u64 {
                 vj.mood_weights[i] = if i.to_u32() == vj.mood_target { 1.0 } else { 0.0 }
             }
             vj.mood_transitioning = false
         } else if sum > 0.0001 {
             let inv = 1.0 / sum
-            for i in 0..4u64 {
+            for i in 0..5u64 {
                 vj.mood_weights[i] = clamp_f32(vj.mood_weights[i] * inv, 0.0, 1.0)
             }
         }
@@ -1085,13 +1127,14 @@ pub fn PerpetualVj.step(
         vj.auto_blend = auto_goal
     }
 
-    // Blended mood modifiers: Jungle (0.65/0.75), Lounge (0.35/0.45), Club (1.15/1.20), Industrial (0.85/1.10)
+    // Blended mood modifiers: Jungle (0.65/0.75), Beach (0.55/0.60), Lounge (0.35/0.45), Club (1.15/1.20), Warehouse (0.85/1.10)
     let w0 = vj.mood_weights[0]
-    let w1 = vj.mood_weights[1]
-    let w2 = vj.mood_weights[2]
-    let w3 = vj.mood_weights[3]
-    let mood_cam_speed = w0 * 0.65 + w1 * 0.35 + w2 * 1.15 + w3 * 0.85
-    let mood_beat_resp = w0 * 0.75 + w1 * 0.45 + w2 * 1.20 + w3 * 1.10
+    let beach = vj.mood_weights[1]
+    let w1 = vj.mood_weights[2]
+    let w2 = vj.mood_weights[3]
+    let w3 = vj.mood_weights[4]
+    let mood_cam_speed = w0 * 0.65 + beach * 0.55 + w1 * 0.35 + w2 * 1.15 + w3 * 0.85
+    let mood_beat_resp = w0 * 0.75 + beach * 0.60 + w1 * 0.45 + w2 * 1.20 + w3 * 1.10
 
     if m.beat_trigger {
         vj.scene_beats += 1u64
@@ -1201,6 +1244,10 @@ pub fn PerpetualVj.step(
         * mood_cam_speed
         * energy_scale
     vj.cam_z += dt * forward_speed * rate
+    // Carry a bounded forward distance through silence and scene changes.
+    // A gate is one depth unit. Triggers alter velocity, never position.
+    vj.gate_depth += dt * rate * (0.53 + 0.20 * clamp_f32(forward_speed, 0.10, 6.75))
+    if vj.gate_depth >= 64.0 { vj.gate_depth -= 64.0 }
 
     // Cap ambient roll rate before adding manual right-stick X roll (±180°/s = ±PI rad/s)
     let auto_roll_rate = clamp_f32(
@@ -1210,6 +1257,16 @@ pub fn PerpetualVj.step(
         -1.2,
         1.2,
     )
+    if roll != 0.0 {
+        vj.level_horizon = false
+        vj.manual_roll = wrap_angle_pi(vj.manual_roll + dt * roll * PI)
+    } else if vj.level_horizon {
+        vj.manual_roll += (0.0 - vj.manual_roll) * pad_alpha
+        if vj.manual_roll > -0.005 && vj.manual_roll < 0.005 {
+            vj.manual_roll = 0.0
+            vj.level_horizon = false
+        }
+    }
     if vj.roll_recentering {
         vj.cam_roll += (0.0 - vj.cam_roll) * pad_alpha
         if vj.cam_roll > -0.005 && vj.cam_roll < 0.005 {
@@ -1342,6 +1399,11 @@ pub fn PerpetualVj.step(
 
         cam_z: vj.cam_z
         cam_roll: vj.cam_roll
+        passage: if (vj.scene_a >= 12u32 && vj.scene_a <= 15u32) || (vj.scene_b >= 12u32 && vj.scene_b <= 15u32)
+            || (vj.scene_a >= 17u32 && vj.scene_a <= 21u32) || (vj.scene_b >= 17u32 && vj.scene_b <= 21u32) {
+            1.0 + vj.gate_depth
+        } else { 0.0 }
+        hand_roll: if vj.scene_a >= 12u32 || vj.scene_b >= 12u32 { vj.manual_roll } else { 0.0 }
         cam_x: vj.cam_x
         cam_y: vj.cam_y
 

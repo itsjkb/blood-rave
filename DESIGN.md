@@ -1,36 +1,45 @@
 # Blood Rave · Stage direction
 
-Open on a full-bleed Tulum Jungle set. From across the room a viewer should see the silhouette first, then feel the kick change its size. Up close, a vocal bends the silhouette and a hi-hat lights the smallest filaments. Keep enough dark space between forms for a single spark to read on a 98-inch screen.
+Open on a full-bleed Jungle set. From across the room a viewer should see the silhouette first, then feel the kick change its size. Up close, a vocal bends the silhouette and a hi-hat lights the smallest filaments. Keep enough dark space between forms for a single spark to read on a 98-inch screen.
 
-## Four ways to play a world
+## Five ways to play a world
 
-Keep each world's outline recognizable through every mood. Carry the selected palette through the moving surfaces and particles. Use the mood to light the shadows, rims and atmosphere. A palette change should remain visible in all four moods, including Industrial.
+Keep each world's outline recognizable through every mood. Carry the selected palette through the moving surfaces and particles. Use the mood to light the shadows, rims and atmosphere. A palette change should remain visible in all five moods, including Warehouse.
 
 | Mood in blend order | Camera | Beat | Shape and light | Motion after the beat |
 | --- | --- | --- | --- | --- |
-| Tulum Jungle | 0.65× | 0.75× | Deep jade body, amber tips. Veins divide around a curving stem and pulse into the distance. | A short wake of drifting spores follows the branches. |
-| Velvet Lounge | 0.35× | 0.45× | Plum shadows and a copper edge. Rounded folds spread light into local haze. | A soft echo lingers as the next fold arrives. |
-| Vegas Club | 1.15× | 1.20× | Cyan and magenta pick out opposite sides of a rising fan. Leave black gaps between beams. | Drops open the fan wide. Pinpoints rush past the camera. |
-| Berghain Industrial | 0.85× | 1.10× | Dark steel plates, hard corners and narrow red slits. The kick draws planes together. | Cut the wake short so a second kick has its own edge. |
+| Jungle | 0.65× | 0.75× | Deep emerald body, lime tips. Veins divide around a curving stem and pulse into the distance. | A short wake of drifting spores follows the branches. |
+| Beach | 0.55× | 0.60× | Sunset coral warms to gold near the horizon. | A shallow rolling swell carries highlights across the surface. |
+| Lounge | 0.35× | 0.45× | Plum shadows and a copper edge. Rounded folds spread light into local haze. | A soft echo lingers as the next fold arrives. |
+| Club | 1.15× | 1.20× | Cyan and magenta pick out opposite sides of a rising fan. Leave black gaps between beams. | Drops open the fan wide. Pinpoints rush past the camera. |
+| Warehouse | 0.85× | 1.10× | Dark steel plates, hard corners and narrow red slits. The kick draws planes together. | Cut the wake short so a second kick has its own edge. |
 
-### Visual cues for all 48 pairings
+### Visual cues for the first twelve worlds
 
 Read each row left to right while holding the same world, music, palette, spread and camera gesture. These are art targets for a shared scene pass. The world supplies the structure and the mood reshapes and lights it.
 
-| World | Jungle | Lounge | Club | Industrial |
-| --- | --- | --- | --- | --- |
-| Tunnel | Ribs split around a jade opening | Copper rings trail through haze | Fans flare through the bore | Slotted steel ribs close on the kick |
-| Fractal | Branches across the crystal folds | Soft plum facets echo | Neon planes scatter through facets | Cut faces and red seams |
-| Lattice | Vines at the joints | Warm pools around the nodes | Beams between bright nodes | Gridded bars and slit light |
-| Vortex | Forks follow the spiral | Long curved copper wake | Fan cuts across opening arms | Tight segmented rotor |
-| Jelly | Amber veins around the bell | Soft dome and trailing tendrils | Fan rises behind a swelling bell | Ribbed dome with red cuts |
-| Coral | Jade pores pulse in sequence | Plum haze fills the cavities | Bright shafts across the reef | Compressed cells, dark gaps |
-| Nebula | Veins along a rippling curtain | Long overlapping silk folds | Neon fan opens under sheets | Steel pleats with red edges |
-| Mycelia | Spore tips light branching stems | Copper echoes behind nodes | Cyan filaments cross magenta rays | Narrow joints snap together |
-| Laser | Forked rays sweep the canopy | Diffuse copper sheets | Two depths of rising beams | Short hard beams through slits |
-| Circuit | Creeping light on the traces | Copper rails leave a wake | Fan rises between neon rails | Rigid rails and red junctions |
-| Flux | Branches weave around the wave | Twin ribbons linger | Peaks split the beam fan | Tight waveform against plates |
-| Eclipse | Jade corona with amber forks | Soft plum limb and copper arcs | Rays spread past the orbital rings | Red cuts across a steel halo |
+| World | Jungle | Beach | Lounge | Club | Warehouse |
+| --- | --- | --- | --- | --- | --- |
+| Tunnel | Ribs split around a jade opening | Swell along golden ribs | Copper rings trail through haze | Fans flare through the bore | Slotted steel ribs close on the kick |
+| Fractal | Branches across the crystal folds | Peach facets reflect a low sun | Soft plum facets echo | Neon planes scatter through facets | Cut faces and red seams |
+| Lattice | Vines at the joints | Gilded nodes drift in waves | Warm pools around the nodes | Beams between bright nodes | Gridded bars and slit light |
+| Vortex | Forks follow the spiral | Sunset bands spiral out | Long curved copper wake | Fan cuts across opening arms | Tight segmented rotor |
+| Jelly | Lime veins around the bell | Warm translucent bell | Soft dome and trailing tendrils | Fan rises behind a swelling bell | Ribbed dome with red cuts |
+| Coral | Jade pores pulse in sequence | Gold crests across the reef | Plum haze fills the cavities | Bright shafts across the reef | Compressed cells, dark gaps |
+| Nebula | Veins along a rippling curtain | Rose clouds roll toward the horizon | Long overlapping silk folds | Neon fan opens under sheets | Steel pleats with red edges |
+| Mycelia | Spore tips light branching stems | Sunlit tips sway in waves | Copper echoes behind nodes | Cyan filaments cross magenta rays | Narrow joints snap together |
+| Laser | Forked rays sweep the canopy | Gold shafts skim a coral horizon | Diffuse copper sheets | Two depths of rising beams | Short hard beams through slits |
+| Circuit | Creeping light on the traces | Amber traces roll across panels | Copper rails leave a wake | Fan rises between neon rails | Rigid rails and red junctions |
+| Flux | Branches weave around the wave | Sunset ripples follow the waveform | Twin ribbons linger | Peaks split the beam fan | Tight waveform against plates |
+| Eclipse | Jade corona with lime forks | Golden rim over coral haze | Soft plum limb and copper arcs | Rays spread past the orbital rings | Red cuts across a steel halo |
+
+### Lighting the eleven new worlds
+
+Keep the palette visible in the moving subjects. P chooses a family of colors and C determines how many share a shot. Separate the paint on a bridge tower from the lamps in its road, and the steel case of a swinging weight from the glass in its center. Rainbow distributes colors across the surfaces at once. Keep shadows dark between them.
+
+The five moods change the speed and character of the light. Compare the same camera and gesture in each. In Freefall, look for spores and green in Jungle, a warm visor in Beach, softer haze in Lounge, faster gate crossings in Club and sharp warning lights in Warehouse. In Ferrotide, compare the wave against the stars. The sky stays in the distance as the surface bends and catches light.
+
+The [world guide](docs/v2.5.0-brief.md) covers the passages, the mirrored floor and the new physical subjects. Test all 115 world and mood pairs with a fixed palette before changing the spread.
 
 ### Energy range
 
@@ -39,9 +48,10 @@ Start at **1.00×**. The nine stops are **0.40 · 0.55 · 0.70 · 0.85 · 1.00 �
 | Mood | Restrained · 0.40× | Neutral · 1.00× | Peak · 2.20× |
 | --- | --- | --- | --- |
 | Jungle | Sparse drift and small pulses | A wave runs along the branches | Faster travel, full pulses and showers of spores |
+| Beach | Gentle swell | Gold ripples cross coral shadows | Bright rolling crests |
 | Lounge | Slow glide, faint edge echo | Curved wakes overlap gently | Broad folds and more active motes, still soft |
 | Club | Thin separated beams | Kick opens the fan | Fast travel, wide drops and bright tips with dark gaps |
-| Industrial | Short stroke, clean gaps | Tight contraction on each hit | Stronger contractions and fast sparks, still a short decay |
+| Warehouse | Short stroke, clean gaps | Tight contraction on each hit | Stronger contractions and fast sparks, still a short decay |
 
 ## Musical motion
 
@@ -110,7 +120,7 @@ Aim for a recognizable silhouette on the very first frame, including at 2.20× d
 | Jelly | Bell folds vertically | Bell and tendrils | Backlight fills the bell and runs down the tendrils | Curved glass |
 | Laser | Sides close in | Beam fan | Short shafts catch drifting specks at beam crossings | Two mirrored wings |
 
-The same four gestures follow the contours, axes and particle directions of all twelve worlds. Keep the extra surface lighting outside the distance-field loop. The 16,384 sound-reactive particles keep their usual speed and direction when X is pressed.
+The same four gestures follow the contours, axes and particle directions of all 23 worlds. Keep the extra surface lighting outside the distance-field loop. The 16,384 sound-reactive particles keep their usual speed and direction when X is pressed.
 
 Sample the local color and contour from the previous HDR image when a trail begins. In Fractal, peel along a facet. Follow the nearest beam in Lattice and the grooves in Circuit. Curl around Vortex, rise through Coral, slide along Nebula’s folds and branch off Mycelium’s vines. Follow the current through Flux and skim the rim in Eclipse. During a morph, select new trails in proportion to the two worlds. Existing trails keep their original color and path.
 
@@ -146,6 +156,17 @@ The two lit folds respond at contact in every world. A tap releases a short stro
 | Circuit | Pull traces and rails toward junctions | Flip the contacts in depth and route light around the corners | The return takes the opposite leg |
 | Flux | Flatten the two ribbons | Send opposing crests across each other | A smaller wave returns along the twin |
 | Eclipse | Bring the rear arc into line with the nearer orbit | Tilt the front arcs apart and expose two crescents | The rear arc slips behind the dark core |
+| Neon Corridor | Draw the doorframes together | Throw open the nearest gate | Successive thresholds open down the hall |
+| Neon Grid | Tension the diagonal wires | Separate the two layers | A second layer springs back |
+| Neon Orbital Cave | Narrow the stone apertures | Open the first hoop | The ripple catches the other reflections |
+| Neon Tunnel | Line up the teeth | Twist the nearest sector open | Rear shutters catch up |
+| Disco Ball | Draw spots around the equator | Fan reflections toward the poles | Light sweeps across the floor |
+| Suspension | Pull the towers inward | Open the near span | Light runs over the steel and wet road |
+| Ferrotide | Pull up the metallic surface | Send a ridge across the liquid | Reflections follow the crest |
+| Pendulum | Bring the weights into time | Kick the leading drums apart | The swing passes down the hall |
+| Stepwell | Close the inner flights | Widen the shaft | A line of light runs down the stairs |
+| Groove | Lift the stylus | Settle the cartridge into the groove | A ripple crosses the vinyl |
+| Freefall | Tuck the limbs | Straighten into a dive | The boots and gloves follow the torso into drift |
 
 Blood supplies charge, direction, pressure and age. The shader computes a leading displacement and a trailing displacement once per ray. The leading part responds immediately and fades by 450 ms. The tail rises from 45 to 265 ms, follows the existing smaller echo and reaches rest by 1.2 s. A new release replaces the old stroke. A beat arriving just after release can merge the echo with the main hit. See the [timing check](bloodrave/native/VALIDATION.md#world-specific-drops).
 
@@ -168,7 +189,7 @@ Keep the bloom and open a sightline through the center spray. In Eclipse, protec
 These are checks to perform. Record evidence and hardware separately in the validation log.
 
 1. Sweep the matrix above, then all eight palettes and four spreads. Repeat the three reference worlds with stacked mirror, kaleido, tile, warp and edge effects. Look for flat white fills, vanished detail and seams.
-2. From each mood, visit each of the other three. Start blending immediately and finish in four beats or two seconds without tempo. Reverse midway and retarget a third mood. Check geometry, light, trails and motion for jumps while Auto, capture, manual FX and held gestures continue. Use continuous camera phase and interpolate all four weights in the same scene pass.
+2. From each mood, visit each of the other four. Start blending immediately and finish in four beats or two seconds without tempo. Reverse midway and retarget a third mood. Check geometry, light, trails and motion for jumps while Auto, capture, manual FX and held gestures continue. Use continuous camera phase and interpolate all five weights in the same scene pass.
 3. In each mood, step four times in both directions from neutral. Try rapid reversals, holds, bounds, simultaneous reset, wheel between stops, View and Menu shortcuts and reconnect. Check the panel reading against the travel speed and visible beat response. Verify idle Live Only fades to black and synth fallback revives the image.
 4. On the actual display, compare black and highlight ramps on SDR and EDR, then move fullscreen between displays. Inspect a 60 s recording with panel toggles and mood changes for clean edges, no interface and audio sync within 100 ms.
 5. Measure a five-minute 3840×2160 run with morphs and stacked FX. Target mean ≥59 fps and p95 frame interval ≤20 ms. Report scene resolution, output resolution and recording cost separately. Keep physical Xbox and TV observations distinct from simulated input and offscreen renders.

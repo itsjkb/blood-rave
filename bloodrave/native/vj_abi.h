@@ -51,12 +51,13 @@
 #define VJ_NEXT_ROW (1u << 31)
 #define VJ_PRACTICE_SYNTH (1u << 28)
 
-// VjInput.mood_request values (Shift+1..4)
+// VjInput.mood_request values (Shift+1..5)
 #define VJ_MOOD_NONE       0u
 #define VJ_MOOD_JUNGLE     1u
-#define VJ_MOOD_LOUNGE     2u
-#define VJ_MOOD_CLUB       3u
-#define VJ_MOOD_INDUSTRIAL 4u
+#define VJ_MOOD_BEACH      2u
+#define VJ_MOOD_LOUNGE     3u
+#define VJ_MOOD_CLUB       4u
+#define VJ_MOOD_WAREHOUSE  5u
 
 // Hardware audio backend reported by vj_audio_read():
 // 0 = none, 1 = macOS CoreAudio System Audio Tap, 2 = Mic/Input AudioQueue
@@ -100,7 +101,7 @@ typedef struct VjInput {
     uint32_t pressed;
     uint32_t released;
     uint32_t connected;
-    // Keyboard mood selection: 0 = none, 1..4 = Jungle/Lounge/Club/Industrial (Shift+1..4)
+    // Keyboard mood selection: 0 = none, 1..5 = Jungle/Beach/Lounge/Club/Warehouse (Shift+1..5)
     uint32_t mood_request;
     uint32_t key_faces; // D/S/A down bits 1..3, held shifted by four
     uint32_t modifiers; // D-pad pressed while View held (8..11), Menu (12..15), observed (16..19)
@@ -156,8 +157,8 @@ typedef struct VjFrame {
     // 32-slice rolling energy pulse history (~1.05s of music contour) for 3D traveling waves & HUD trace
     float pulse_hist[32];
     uint32_t pulse_head;
-    uint32_t recording;
-    float rec_sec;
+    float passage; // Offset 308 was spare. The host tracks recording outside VjFrame.
+    float hand_roll; // Previously unused rec_sec slot. Radians without ambient roll.
     // Packed stackable FX bitfield:
     //   bits 0..3:   fx_warp (0=Off, 1=Liquid, 2=Prism, 3=Spiral)
     //   bits 4..7:   fx_mirror (0=Off, 1=H-Mir, 2=Quad)
@@ -173,8 +174,8 @@ typedef struct VjFrame {
     float bloom_gain;      // 1.0..2.0
     float particle_accent; // 0.0..1.0
     float invert_pulse;    // 0.0..1.0
-    // Blended mood weights: [Jungle, Lounge, Club, Industrial], each 0..1, sum 1
-    float mood_weights[4];
+    // Blended mood weights: [Jungle, Beach, Lounge, Club, Warehouse], each 0..1, sum 1
+    float mood_weights[5];
     float drop_direction; // +1 forward, -1 lateral, 0 free
     float drop_reveal;    // deepest LT above half during a hold
     float drop_overdrive; // RT at release
@@ -196,16 +197,25 @@ static inline int vj_pressure_active(const VjFrame *frame) {
 // Four groups of three worlds, by id % 4. Each solo group gets plain
 // and pressure variants. A morph uses one of ten unordered group pairs
 // (including equal groups), retaining the original endpoints in Metal.
+enum { VJ_ORIGINAL = 12, VJ_FREEFALL = 22, VJ_WORLD_COUNT = 23 };
 static const char *const vj_scene_names[] = {
     "raymarch_fs", "pressure_fs",
     "solo0_fs", "solo0_pressure_fs", "solo1_fs", "solo1_pressure_fs",
     "solo2_fs", "solo2_pressure_fs", "solo3_fs", "solo3_pressure_fs",
     "pair00_fs", "pair01_fs", "pair11_fs", "pair02_fs", "pair12_fs",
-    "pair22_fs", "pair03_fs", "pair13_fs", "pair23_fs", "pair33_fs"
+    "pair22_fs", "pair03_fs", "pair13_fs", "pair23_fs", "pair33_fs",
+    "neon_fs", "neon0_fs", "neon1_fs", "neon2_fs", "neon3_fs",
+    "fall_fs", "fall0_fs", "fall1_fs", "fall2_fs", "fall3_fs"
 };
 enum { VJ_SCENE_PIPELINES = sizeof vj_scene_names / sizeof *vj_scene_names };
 
 static inline unsigned vj_scene_index(const VjFrame *u) {
+    // Analytic rooms share one pipeline. A mixed morph needs just one classic group.
+    int first = u->scene_a >= VJ_ORIGINAL, second = u->scene_b >= VJ_ORIGINAL;
+    // Keep the original variants independent of rig resources and shading.
+    unsigned base = (u->scene_a == VJ_FREEFALL || u->scene_b == VJ_FREEFALL) ? 25 : 20;
+    if (first && second) return base;
+    if (first || second) return base + 1 + ((first ? u->scene_b : u->scene_a) & 3u);
     unsigned pressure = vj_pressure_active(u);
     if ((u->fx_flags >> 24) == 0 && u->drop_flash <= 0.f) return pressure;
     unsigned a = u->scene_a & 3u, b = u->scene_b & 3u;
@@ -300,13 +310,13 @@ _Static_assert(offsetof(VjFrame, bloom_gain) == 324, "VjFrame.bloom_gain offset 
 _Static_assert(offsetof(VjFrame, particle_accent) == 328, "VjFrame.particle_accent offset mismatch");
 _Static_assert(offsetof(VjFrame, invert_pulse) == 332, "VjFrame.invert_pulse offset mismatch");
 _Static_assert(offsetof(VjFrame, mood_weights) == 336, "VjFrame.mood_weights offset mismatch");
-_Static_assert(offsetof(VjFrame, drop_direction) == 352, "VjFrame.drop_direction offset mismatch");
-_Static_assert(offsetof(VjFrame, drop_reveal) == 356, "VjFrame.drop_reveal offset mismatch");
-_Static_assert(offsetof(VjFrame, drop_overdrive) == 360, "VjFrame.drop_overdrive offset mismatch");
-_Static_assert(offsetof(VjFrame, drop_age) == 364, "VjFrame.drop_age offset mismatch");
-_Static_assert(offsetof(VjFrame, drop_scale) == 368, "VjFrame.drop_scale offset mismatch");
-_Static_assert(offsetof(VjFrame, burst_palette) == 372, "VjFrame.burst_palette offset mismatch");
-_Static_assert(sizeof(VjFrame) == 416 && offsetof(VjFrame, gravity) == 400 && offsetof(VjFrame, clock_sec) == 412 && offsetof(VjFrame, squeeze) == 376 && offsetof(VjFrame, coat_age) == 396, "VjFrame size mismatch");
+_Static_assert(offsetof(VjFrame, drop_direction) == 356, "VjFrame.drop_direction offset mismatch");
+_Static_assert(offsetof(VjFrame, drop_reveal) == 360, "VjFrame.drop_reveal offset mismatch");
+_Static_assert(offsetof(VjFrame, drop_overdrive) == 364, "VjFrame.drop_overdrive offset mismatch");
+_Static_assert(offsetof(VjFrame, drop_age) == 368, "VjFrame.drop_age offset mismatch");
+_Static_assert(offsetof(VjFrame, drop_scale) == 372, "VjFrame.drop_scale offset mismatch");
+_Static_assert(offsetof(VjFrame, burst_palette) == 376, "VjFrame.burst_palette offset mismatch");
+_Static_assert(sizeof(VjFrame) == 420 && offsetof(VjFrame, passage) == 308 && offsetof(VjFrame, hand_roll) == 312 && offsetof(VjFrame, gravity) == 404 && offsetof(VjFrame, clock_sec) == 416 && offsetof(VjFrame, squeeze) == 380 && offsetof(VjFrame, coat_age) == 400, "VjFrame size mismatch");
 #endif
 
 typedef void (*VjAudioRecordCallback)(const float *mono_samples, uint32_t count, double sample_rate);

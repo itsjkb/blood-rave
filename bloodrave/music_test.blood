@@ -242,7 +242,7 @@ test "music live snare rolls survive every world morph and preserve manual contr
     let a = AudioAnalyzer { mode: .LiveOnly }
     for n in 0..120u64 { let _ = a.step(snare_fixture(n, 8u64, 0.40), MUSIC_DT) }
     let m = a.step(snare_fixture(120u64, 8u64, 0.40), MUSIC_DT)
-    for world in 0..12u64 {
+    for world in 0..SCENE_COUNT.to_u64() {
         let v = PerpetualVj.new()
         v.scene_a = world.to_u32()
         v.scene_b = v.scene_a
@@ -252,7 +252,7 @@ test "music live snare rolls survive every world morph and preserve manual contr
         assert f.buildup == m.buildup && f.buildup > 0.85
         assert f.drop_flash == 0.0 && f.intensity == 1.0 && f.bloom_gain == 1.0
         assert f.fx_flags >> 24u32 > 0u32 && ((f.fx_flags >> 22u32) & 3u32) == 1u32
-        v.scene_b = ((world + 1u64) % 12u64).to_u32()
+        v.scene_b = ((world + 1u64) % SCENE_COUNT.to_u64()).to_u32()
         v.scene_morph = 0.5
         let blend = v.step(m, a.bands, MUSIC_DT, 320u32, 180u32, 60.0)
         assert blend.scene_morph > 0.0 && blend.scene_morph < 1.0

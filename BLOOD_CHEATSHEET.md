@@ -116,16 +116,17 @@ pub fn main() -> u8 {
 
 - **`bloodrave/` (Blood Rave VJ instrument)** — Blood audio/autopilot engine + native Metal renderer + CoreAudio system audio tap + GameController:
   - `bloodrave/audio.blood` — Live system audio / mic + 128 BPM synth fallback + 3-band percussion detector (`@budget(max_heap_allocs: 0)`).
-  - `bloodrave/autopilot.blood` — Auto-VJ, 12 worlds, 8 palettes, 4 moods, 9 energy stops, performance controls and drop envelopes.
+  - `bloodrave/autopilot.blood` — Auto-VJ, 23 worlds, 8 palettes, 5 moods, 9 energy stops, performance controls and drop envelopes.
   - `bloodrave/tactile.blood` routes center buttons, D-pad shortcuts and voice envelopes. The gamepad captures edges in `native/vj_gamepad.m` and uses CoreHaptics when supported.
-  - `bloodrave/practice.blood` — Lesson navigation and gesture recognition. `assist.blood` schedules suggestions, `sticks.blood` handles camera motion and `trigger.blood` handles pressure. `native/vj_guidance.h` draws the local cues in AppKit. The 76-byte `VjCue` stays separate from the 416-byte `VjFrame`.
+  - `bloodrave/practice.blood` — Lesson navigation and gesture recognition. `assist.blood` schedules suggestions, `sticks.blood` handles camera motion and `trigger.blood` handles pressure. `native/vj_guidance.h` draws the local cues in AppKit. The 76-byte `VjCue` stays separate from the 420-byte `VjFrame`.
   - `bloodrave/main.blood` — `VjNative` FFI loop + unit tests.
   - `bloodrave/native/vj_abi.h` — Shared `VjInput` / `VjFrame` layout. Keep C, Blood and Metal in step.
   - `bloodrave/native/vj_audio.m` — CoreAudio process tap + `AudioQueue` fallback + `vDSP` FFT.
   - `bloodrave/native/vj_recorder.m` — `AVAssetWriter` H.264/AAC `.mp4` recorder.
   - `bloodrave/native/vj_gamepad.m` — Raw pad state only (axes, triggers, button bits).
   - `bloodrave/native/vj_metal.m` — Metal host, `H`-toggled operator panel, keyboard/mouse input.
-  - `bloodrave/native/vj_shaders.metal` — Compute particles, 12 raymarched worlds, mood treatments, feedback, composite and record passes.
+  - `bloodrave/native/vj_shaders.metal` — Compute particles, 12 raymarched worlds and 11 analytic worlds, mood treatments, feedback, composite and record passes.
+  - `bloodrave/native/vj_flight.h` builds Freefall’s articulated pose for the five scene pipelines that bind the rig.
   - **Rebuild shaders + binary:**
     ```sh
     cd bloodrave/native && xxd -i vj_shaders.metal > vj_shaders_inc.h && cd ..
@@ -149,8 +150,8 @@ Full tables, setup and troubleshooting: [`README.md`](README.md).
 | X | Shed pearly trails. Hold to sustain or tap again to layer. X also lights Jelly’s bell and tendrils, Tunnel’s ribs and Laser’s drifting particles. | S |
 | Y | Sweep color temporarily | A |
 | LB / RB | Energy down / up, both reset to 1.00× | Scroll |
-| D-pad left / right | Previous / next world | ← / → |
-| D-pad up / down | Next / previous mood | Shift+1 through Shift+4 select directly |
+| D-pad left / right | Previous / next world, wrapping Tunnel ↔ Freefall | ← / → or [ / ] |
+| D-pad up / down | Next / previous mood | Shift+1 through Shift+5 select Jungle, Beach, Lounge, Club and Warehouse |
 | View + up / down | Next / previous palette | P advances |
 | View + left / right | Previous / next spread | C advances |
 | Menu + left / right / up / down | Mirror / kaleido / tile / warp | X / K / T / W |

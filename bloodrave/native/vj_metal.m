@@ -1,6 +1,6 @@
 // Native Apple Silicon 4K Metal Renderer + Crisp Interactive Frosted-Glass HUD for Blood Rave.
 // Features:
-//   - 4-Pass 4K Metal GPU pipeline (16,384 compute particles, 4 cross-morphing 3D SDF worlds,
+//   - 4-Pass 4K Metal GPU pipeline (16,384 compute particles, 23 worlds with continuous transitions,
 //     ping-pong temporal feedback, bloom, chromatic aberration, ACES tonemap)
 //   - Live mouse/trackpad interaction on the 3D stage (move/drag to steer camera, click for Drop Blast,
 //     scroll to tune visual intensity)
@@ -8,6 +8,7 @@
 //     signal meter, active scene/palette/BPM/FPS readouts, and clickable hotkey buttons
 
 #include "vj_abi.h"
+#include "vj_flight.h"
 #include "vj_shaders_inc.h"
 
 #import <AppKit/AppKit.h>
@@ -210,12 +211,15 @@ static uint32_t faceKey(NSEvent *event) {
         _pendingInput.fullscreen_toggled = 1;
         [self.window toggleFullScreen:nil];
     } else if ((event.modifierFlags & NSEventModifierFlagShift) != 0 &&
-               (event.keyCode == 18 || event.keyCode == 19 || event.keyCode == 20 || event.keyCode == 21)) {
-        // Shift+1..4 selects mood (Jungle, Lounge, Club, Industrial) without switching scene
-        if (event.keyCode == 18) _pendingInput.mood_request = VJ_MOOD_JUNGLE;
-        else if (event.keyCode == 19) _pendingInput.mood_request = VJ_MOOD_LOUNGE;
-        else if (event.keyCode == 20) _pendingInput.mood_request = VJ_MOOD_CLUB;
-        else if (event.keyCode == 21) _pendingInput.mood_request = VJ_MOOD_INDUSTRIAL;
+               (event.keyCode == 18 || event.keyCode == 19 || event.keyCode == 20 || event.keyCode == 21 || event.keyCode == 23)) {
+        // Shift+1..5 selects a mood without changing worlds.
+        switch (event.keyCode) {
+            case 18: _pendingInput.mood_request = VJ_MOOD_JUNGLE; break;
+            case 19: _pendingInput.mood_request = VJ_MOOD_BEACH; break;
+            case 20: _pendingInput.mood_request = VJ_MOOD_LOUNGE; break;
+            case 21: _pendingInput.mood_request = VJ_MOOD_CLUB; break;
+            case 23: _pendingInput.mood_request = VJ_MOOD_WAREHOUSE; break;
+        }
     } else if (ch == '0') {
         _pendingInput.scene_key = 0;
     } else if (ch == '1') {
@@ -287,6 +291,10 @@ static uint32_t faceKey(NSEvent *event) {
 - (void)onBtnScene9:(id)sender     { (void)sender; _pendingInput.scene_key = 9; [self.window makeFirstResponder:self]; }
 - (void)onBtnScene10:(id)sender    { (void)sender; _pendingInput.scene_key = 10; [self.window makeFirstResponder:self]; }
 - (void)onBtnScene11:(id)sender    { (void)sender; _pendingInput.scene_key = 11; [self.window makeFirstResponder:self]; }
+- (void)onWorld:(NSButton *)sender {
+    _pendingInput.scene_key = (int32_t)sender.tag;
+    [self.window makeFirstResponder:self];
+}
 - (void)onBtnScene12:(id)sender    { (void)sender; _pendingInput.scene_key = 12; [self.window makeFirstResponder:self]; }
 - (void)onBtnKaleido:(id)sender    { (void)sender; _pendingInput.flags |= 4u; [self.window makeFirstResponder:self]; }
 - (void)onBtnWarp:(id)sender       { (void)sender; _pendingInput.flags |= 8u; [self.window makeFirstResponder:self]; }
@@ -341,7 +349,7 @@ static struct {
     NSTextField *perfLabel;
     NSTextField *hintLabel;
     NSButton *autoBtn;
-    NSButton *sceneBtns[12];
+    NSButton *sceneBtns[VJ_WORLD_COUNT];
     NSButton *paletteBtn;
     NSButton *colorsBtn;
     NSButton *kaleidoBtn;
@@ -393,6 +401,7 @@ static struct {
     double lastTime;
     float smoothFps;
     BOOL ready;
+    FlightState flight;
 } g_vj;
 
 static float current_edr_headroom(void) {
@@ -1007,6 +1016,20 @@ static void build_hud_overlay(VjMetalView *parent) {
     g_vj.sceneBtns[10] = make_hud_btn(@"= Flux",      parent, @selector(onBtnScene11:));
     g_vj.sceneBtns[11] = make_hud_btn(@"\\ Eclipse",  parent, @selector(onBtnScene12:));
 
+    NSArray<NSString *> *rooms = @[@"Neon Corridor", @"Neon Grid", @"Neon Orbital Cave", @"Neon Tunnel", @"Disco Ball", @"Suspension", @"Ferrotide", @"Pendulum", @"Stepwell", @"Groove", @"Freefall"];
+    NSMutableArray *buttons = [NSMutableArray array];
+    for (int i = VJ_ORIGINAL; i < VJ_WORLD_COUNT; ++i) {
+        NSButton *button = make_hud_btn(rooms[i - VJ_ORIGINAL], parent, @selector(onWorld:));
+        button.tag = i + 1;
+        g_vj.sceneBtns[i] = button;
+        [buttons addObject:button];
+    }
+    NSStackView *neonRow = [NSStackView stackViewWithViews:buttons];
+    neonRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    neonRow.spacing = 4.;
+    neonRow.alignment = NSLayoutAttributeCenterY;
+    neonRow.translatesAutoresizingMaskIntoConstraints = NO;
+
     NSStackView *sceneRow = [NSStackView stackViewWithViews:@[
         g_vj.autoBtn,
         g_vj.sceneBtns[0], g_vj.sceneBtns[1], g_vj.sceneBtns[2], g_vj.sceneBtns[3],
@@ -1058,7 +1081,7 @@ static void build_hud_overlay(VjMetalView *parent) {
     ]];
     help.orientation = NSUserInterfaceLayoutOrientationHorizontal;
     help.spacing = 12;
-    NSStackView *col = [NSStackView stackViewWithViews:@[topRow, sceneRow, btnRow, help]];
+    NSStackView *col = [NSStackView stackViewWithViews:@[topRow, sceneRow, neonRow, btnRow, help]];
     col.orientation = NSUserInterfaceLayoutOrientationVertical;
     col.spacing = 6.0;
     col.alignment = NSLayoutAttributeCenterX;
@@ -1116,12 +1139,12 @@ static void update_hud_text(const VjFrame *u) {
         g_vj.audioLabel.stringValue = [NSString stringWithFormat:@"\u25CF %@  %@", why, meter];
     }
 
-    static const char *kMoodNames[4] = { "JUNGLE", "LOUNGE", "CLUB", "INDUSTRIAL" };
+    static const char *kMoodNames[5] = { "JUNGLE", "BEACH", "LOUNGE", "CLUB", "WAREHOUSE" };
     uint32_t topMood = 0u;
     uint32_t secMood = 0u;
     float topW = -1.0f;
     float secW = -1.0f;
-    for (uint32_t i = 0; i < 4u; i++) {
+    for (uint32_t i = 0; i < 5u; i++) {
         float w = u->mood_weights[i];
         if (w > topW) {
             secW = topW;
@@ -1146,17 +1169,19 @@ static void update_hud_text(const VjFrame *u) {
                                             kMoodNames[topMood], energyMul];
     }
 
-    static const char *kScenes[12] = {
+    static const char *kScenes[VJ_WORLD_COUNT] = {
         "1 TUNNEL", "2 FRACTAL", "3 LATTICE", "4 VORTEX",
         "5 JELLY", "6 CORAL", "7 NEBULA", "8 MYCELIA",
-        "9 LASER", "10 CIRCUIT", "11 FLUX", "12 ECLIPSE"
+        "9 LASER", "10 CIRCUIT", "11 FLUX", "12 ECLIPSE",
+        "13 NEON CORRIDOR", "14 NEON GRID", "15 NEON ORBITAL CAVE", "16 NEON TUNNEL", "17 DISCO BALL",
+        "18 SUSPENSION", "19 FERROTIDE", "20 PENDULUM", "21 STEPWELL", "22 GROOVE", "23 FREEFALL"
     };
     static const char *kPalettes[8] = {
         "BLOOD NEON", "CYBER ACID", "ULTRAVIOLET", "SOLAR MELT",
         "DEEP ABYSS", "BIOLUME", "MYCELIA", "SAKURA"
     };
     static const char *kColorNames[4] = { "1-TONE", "2-TONE", "3-TONE", "RAINBOW" };
-    uint32_t sa = (u->scene_morph > 0.01f && u->scene_b < 12u) ? u->scene_b : (u->scene_a < 12u ? u->scene_a : 0u);
+    uint32_t sa = (u->scene_morph > 0.01f && u->scene_b < VJ_WORLD_COUNT) ? u->scene_b : (u->scene_a < VJ_WORLD_COUNT ? u->scene_a : 0u);
     uint32_t pa = (u->palette_morph > 0.01f && u->palette_b < 8u) ? u->palette_b : (u->palette_a < 8u ? u->palette_a : 0u);
     uint32_t fxWarp   = (u->fx_flags >> 0u) & 0xFu;
     uint32_t fxMir    = (u->fx_flags >> 4u) & 0xFu;
@@ -1192,13 +1217,15 @@ static void update_hud_text(const VjFrame *u) {
     NSColor *pinkCol = [NSColor colorWithRed:1.0 green:0.42 blue:0.78 alpha:1.0];
     NSColor *goldCol = [NSColor colorWithRed:1.0 green:0.82 blue:0.28 alpha:1.0];
 
-    static const char *kSceneBtnNames[12] = {
+    static const char *kSceneBtnNames[VJ_WORLD_COUNT] = {
         "1 Tunnel", "2 Fractal", "3 Lattice", "4 Vortex",
         "5 Jelly", "6 Coral", "7 Nebula", "8 Mycelia",
-        "9 Laser", "- Circuit", "= Flux", "\\ Eclipse"
+        "9 Laser", "- Circuit", "= Flux", "\\ Eclipse",
+        "Neon Corridor", "Neon Grid", "Neon Orbital Cave", "Neon Tunnel", "Disco Ball",
+        "Suspension", "Ferrotide", "Pendulum", "Stepwell", "Groove", "Freefall"
     };
     set_btn_style(g_vj.autoBtn, @"[0] Auto", u->auto_vj ? greenCol : dimCol);
-    for (uint32_t i = 0; i < 12u; i++) {
+    for (uint32_t i = 0; i < VJ_WORLD_COUNT; i++) {
         set_btn_style(g_vj.sceneBtns[i], [NSString stringWithUTF8String:kSceneBtnNames[i]], (i == sa) ? cyanCol : dimCol);
     }
     set_btn_style(g_vj.paletteBtn, [NSString stringWithFormat:@"[P] %s", kPalShort[pa]], pinkCol);
@@ -1733,6 +1760,10 @@ int32_t vj_render_frame(const VjFrame *frame) {
             id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
             [enc setRenderPipelineState:g_vj.scenePipes[vj_scene_index(&uHdr)]];
             [enc setFragmentBytes:&uHdr length:sizeof(VjFrame) atIndex:0];
+            if (uHdr.scene_a == VJ_FREEFALL || uHdr.scene_b == VJ_FREEFALL) {
+                FlightRig rig = flight_pose(&g_vj.flight, &uHdr);
+                [enc setFragmentBytes:&rig length:sizeof(rig) atIndex:2];
+            } else g_vj.flight = (FlightState){0};
             [enc setFragmentTexture:g_vj.hdrTex[prevIdx] atIndex:0];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 
@@ -1851,7 +1882,7 @@ void vj_close_window(void) {
         g_vj.perfLabel = nil;
         g_vj.hintLabel = nil;
         g_vj.autoBtn = nil;
-        for (int i = 0; i < 12; i++) g_vj.sceneBtns[i] = nil;
+        for (int i = 0; i < VJ_WORLD_COUNT; i++) g_vj.sceneBtns[i] = nil;
         g_vj.paletteBtn = nil;
         g_vj.colorsBtn = nil;
         g_vj.kaleidoBtn = nil;
