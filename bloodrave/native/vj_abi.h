@@ -104,7 +104,7 @@ typedef struct VjInput {
     // Keyboard mood selection: 0 = none, 1..5 = Jungle/Beach/Lounge/Club/Warehouse (Shift+1..5)
     uint32_t mood_request;
     uint32_t key_faces; // D/S/A down bits 1..3, held shifted by four
-    uint32_t modifiers; // D-pad pressed while View held (8..11), Menu (12..15), observed (16..19)
+    uint32_t modifiers; // D-pad pressed while View held (8..11), Menu (12..15), observed (16..19). View + LB/RB in 4..5, observed in 20..21
 } VjInput;
 
 typedef struct VjFrame {
@@ -280,10 +280,11 @@ typedef struct VjCue {
     float beats, duration, trigger, period;
     uint32_t face; // BTN_A/B/X/Y bit. Zero for solo direction cues.
     float amount, aim; // Observed pressure or directed axis, visual target.
+    uint32_t notice, value; // AppKit only. Energy is in hundredths.
 } VjCue;
 
 #if !defined(__METAL_VERSION__)
-_Static_assert(sizeof(VjCue) == 76 && offsetof(VjCue, face) == 64 && offsetof(VjCue, aim) == 72 && offsetof(VjCue, progress) == 16 &&
+_Static_assert(sizeof(VjCue) == 84 && offsetof(VjCue, notice) == 76 && offsetof(VjCue, face) == 64 && offsetof(VjCue, aim) == 72 && offsetof(VjCue, progress) == 16 &&
                offsetof(VjCue, confirmed) == 32 && offsetof(VjCue, beats) == 48, "VjCue layout mismatch");
 _Static_assert(sizeof(VjAudioFrame) == 48, "VjAudioFrame size mismatch");
 
@@ -331,7 +332,8 @@ void vj_audio_stop(void);
 int32_t vj_open_window(uint32_t w, uint32_t h, uint32_t fullscreen);
 int32_t vj_poll_events(VjInput *out);
 void vj_present_cue(const VjCue *cue);
-int32_t vj_render_frame(const VjFrame *frame);
+// CPU camera pacing for Freefall. Keep shader and capture clocks unchanged.
+int32_t vj_render_frame(const VjFrame *frame, float auto_rate);
 void vj_close_window(void);
 
 // Recorder completion outcome states for truthful UI reporting

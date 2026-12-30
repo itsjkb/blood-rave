@@ -2,6 +2,34 @@
 
 Open on a full-bleed Jungle set. From across the room a viewer should see the silhouette first, then feel the kick change its size. Up close, a vocal bends the silhouette and a hi-hat lights the smallest filaments. Keep enough dark space between forms for a single spark to read on a 98-inch screen.
 
+## Live direction
+
+The [live control map](README.md#xbox-controller) is the reference for v2.6. A player should be able to play a phrase with the panel closed. Reserve A, B, X and Y for continuous performance. Keep a held trail alive across a world change and carry a charge into the next world. The release belongs to the player, even if Auto is preparing a cut.
+
+Use the D-pad for where you are, View for color, and Menu for geometry effects. Leave the bumpers available for sustained energy and the triggers for momentary pressure. A player can set a fast pace, pull the scene into black with LT, then return to that same pace. Keep the world silhouette, deep shadows and space for a brighter hit at every stop.
+
+**Energy in the v2.6 playtest.** Make a single step legible through movement. In Suspension, watch how quickly the nearest tower passes. In Pendulum, follow the weight and its reflection together. In Groove, watch the vinyl slide beneath the jewel without breaking contact. In Ferrotide, move the liquid while the nebula stays steady. In Freefall, use the passing gates to show speed. Limit glare and keep rhythmic accents tied to the music.
+
+Give the operator a brief, optional indication of the chosen value when a shortcut changes it, such as **Tile 2×2** or **Energy 1.20×**. Use the existing overlay layer, keep the center clear and leave recordings clean. A player who hides feedback must still feel the change in the scene.
+
+Auto should take its cue from the current shot. When the music thins out, let a swing or a wave finish. When the kick returns, a local response can carry the moment without a cut. Honor the player's world choice immediately and keep their palette and effects through a manual phrase. The [v2.6 brief](docs/v2.6.0-brief.md) defines the handoff and the listening test.
+
+### When Auto moves
+
+The director reads the existing analyzer once per frame. It tracks recent bass onsets, the musical bed between them, snare tension and clock confidence in fixed storage. It also listens in manual play. Only Auto applies its pacing and makes changes. No controller actions are synthesized.
+
+- **Groove.** Count reliable attacks at least 0.67 beat apart. A phrase is a group of 16 counted attacks. A tempo jump over 10%, a long gap, a return or 300 ms of quiet resets the phrase. A dip in confidence alone leaves the count intact. Do not infer song structure or schedule an action on a future frame.
+- **Break.** Learn the longer gaps in a syncopated pattern, retaining 95% of that spacing per attack and admitting fresh intervals up to 2.5 seconds. A longer gap can land once after an established groove. Subsequent kicks more than 2.5 seconds apart still count toward world and palette decisions, but they cannot arm another return on their own. After three grounding kicks, let a sustained melody breathe as the low end retreats. Ease forward travel toward 60% and let predictive movement fall away with missing beats. A snare roll gathers speed progressively. Keep the frame open for the return.
+- **Return.** Require a fresh low-end onset after a musical gap, or a full-band hit resolving a strong roll. The gap must exceed both 2.15 beats and 1.78 times recent kick spacing, with at least 300 ms of sustained musical activity during the break. It can land with no tempo lock. Protect a held A and its tail. Speed rises briefly, then settles over the same shot. A roll that fades leaves no queued hit. A short mute keeps the evidence for up to two beats of the last known tempo. Longer silence clears it. Synth uses its own timed drop. A soft kick during a breakdown keeps the established groove in memory. A medium kick strong enough to cross the impact threshold can spend the accent early. Auto cannot know whether a bigger hit will follow.
+
+  **Breakdown limits in the listening test.** With a synthetic bed at 0.15, a single low-band pulse at 0.30 left the next return available. At 0.32 it took the hit early in all five test patterns. Two 0.30 pulses one bar apart during the four-bar break masked the real return on four-on-the-floor at 128 BPM, garage at 132 and two-step at 174. Hip-hop at 90 and half-time at 140 still landed. These readings describe the fixture. Real input levels depend on the mix.
+
+- **Choice.** At each eligible phrase boundary consider a single world, palette or symmetry change, in that order. Let 32 counted beats pass before moving worlds, or 48 when measured energy at the boundary is below 0.25. Protect a palette edit for 16 counted beats. Let a transition, blackout, charge or impact finish. A missed opportunity expires.
+- **Uncertain tempo.** After 12 seconds of audible time since the last opportunity, permit one decision on a real low-end onset in a run of at least three kicks. The timer survives small confidence changes so irregular beats can still move a set along. Require 48 counted onsets for a world switch. Separate accepted unlocked attacks by at least 320 ms. Keep listening through a beatless bed without inventing pulses or changing scenes.
+- **Handoff.** Selecting a world takes manual control immediately. View or `0` starts a fresh phrase and restarts the scene and palette counters. Blend camera participation over one beat. Apply the speed envelope to increments of distance, roll and local animation time so changing the rate cannot relocate the camera. Pass the same blended rate into Freefall’s descent through a separate native scalar. Keep the real clock for the sky, audio, held gestures, dive recovery and capture.
+
+The optional control readout and lessons stay in AppKit. Neither the 420-byte stage frame nor the recording shader carries director diagnostics. The isolated replay logs the observed section, phrase position, confidence and camera rate outside the app.
+
 ## Five ways to play a world
 
 Keep each world's outline recognizable through every mood. Carry the selected palette through the moving surfaces and particles. Use the mood to light the shadows, rims and atmosphere. A palette change should remain visible in all five moods, including Warehouse.
@@ -122,9 +150,9 @@ Aim for a recognizable silhouette on the very first frame, including at 2.20× d
 
 The same four gestures follow the contours, axes and particle directions of all 23 worlds. Keep the extra surface lighting outside the distance-field loop. The 16,384 sound-reactive particles keep their usual speed and direction when X is pressed.
 
-Sample the local color and contour from the previous HDR image when a trail begins. In Fractal, peel along a facet. Follow the nearest beam in Lattice and the grooves in Circuit. Curl around Vortex, rise through Coral, slide along Nebula’s folds and branch off Mycelium’s vines. Follow the current through Flux and skim the rim in Eclipse. During a morph, select new trails in proportion to the two worlds. Existing trails keep their original color and path.
+Sample the local color and contour from the previous HDR image when a trail begins. In Fractal, peel along a facet. Follow the nearest beam in Lattice and the grooves in Circuit. Curl around Vortex, rise through Coral, slide along Nebula’s folds and branch off Mycelia’s vines. Follow the current through Flux and skim the rim in Eclipse. During a morph, select new trails in proportion to the two worlds. Existing trails keep their original color and path.
 
-X has 1,024 slots in the same buffer. A tap draws a short stroke immediately, a hold adds new ones and a second tap can fill only vacant slots. The oldest trails taper out as newer ones arrive. In Jelly, Tunnel and Laser, the same envelope controls a local light and its shadows. Keep the light moving on scene time through retaps. Blend its strength with the world transition. Leave global exposure and the feedback coefficient alone. On release, let the charge, pulse, scatter and color envelopes recover independently. Overlap Y and A to arm a temporary Color Burst. Only a deliberate palette command changes the chosen palette.
+X has 1,024 slots in the same buffer. A tap draws a short stroke immediately, a hold adds new ones and a second tap can fill only vacant slots. The oldest trails taper out as newer ones arrive. In Jelly, Tunnel and Laser, the same envelope controls a local light and its shadows. Keep the light moving on scene time through retaps. Blend its strength with the world transition. Leave global exposure and the feedback coefficient alone. On release, let the charge, pulse, scatter and color envelopes recover independently. Overlap Y and A to arm a temporary Color Burst. In manual play, a deliberate palette command changes the chosen palette. Auto defers the next palette choice to an eligible new phrase. An automatic drop preserves the selected palette.
 
 Keep the screen clear between gestures. The optional four-button diamond sits inside the upper right safe area and fades after release. Use the last input device for labels. Settings, practice, controls and the diamond are AppKit views above the stage. Short vibration comes from the active controller's own haptic engine where available. Neither feedback switch changes the image sent to the recorder.
 
@@ -163,7 +191,7 @@ The two lit folds respond at contact in every world. A tap releases a short stro
 | Disco Ball | Draw spots around the equator | Fan reflections toward the poles | Light sweeps across the floor |
 | Suspension | Pull the towers inward | Open the near span | Light runs over the steel and wet road |
 | Ferrotide | Pull up the metallic surface | Send a ridge across the liquid | Reflections follow the crest |
-| Pendulum | Bring the weights into time | Kick the leading drums apart | The swing passes down the hall |
+| Pendulum | Bring the weights into time | Kick the leading drums apart | The swing travels through the diamond frames and reflects in both lower panes |
 | Stepwell | Close the inner flights | Widen the shaft | A line of light runs down the stairs |
 | Groove | Lift the stylus | Settle the cartridge into the groove | A ripple crosses the vinyl |
 | Freefall | Tuck the limbs | Straighten into a dive | The boots and gloves follow the torso into drift |
@@ -188,7 +216,7 @@ Keep the bloom and open a sightline through the center spray. In Eclipse, protec
 
 These are checks to perform. Record evidence and hardware separately in the validation log.
 
-1. Sweep the matrix above, then all eight palettes and four spreads. Repeat the three reference worlds with stacked mirror, kaleido, tile, warp and edge effects. Look for flat white fills, vanished detail and seams.
+1. Sweep the matrix above, then all eight palettes and four spreads. Repeat Tunnel, Jelly, Laser and Eclipse with stacked mirror, kaleido, tile, warp and edge effects. Look for flat white fills, vanished detail and seams.
 2. From each mood, visit each of the other four. Start blending immediately and finish in four beats or two seconds without tempo. Reverse midway and retarget a third mood. Check geometry, light, trails and motion for jumps while Auto, capture, manual FX and held gestures continue. Use continuous camera phase and interpolate all five weights in the same scene pass.
 3. In each mood, step four times in both directions from neutral. Try rapid reversals, holds, bounds, simultaneous reset, wheel between stops, View and Menu shortcuts and reconnect. Check the panel reading against the travel speed and visible beat response. Verify idle Live Only fades to black and synth fallback revives the image.
 4. On the actual display, compare black and highlight ramps on SDR and EDR, then move fullscreen between displays. Inspect a 60 s recording with panel toggles and mood changes for clean edges, no interface and audio sync within 100 ms.

@@ -1,0 +1,195 @@
+/// The director listens in manual too. It never writes controls or schedules a
+/// future event. A phrase boundary is an opportunity on this frame only.
+namespace bloodrave
+
+priv const GROOVE: u32 = 0u32
+priv const BREAK: u32 = 1u32
+priv const ROLL: u32 = 2u32
+priv const RETURN: u32 = 3u32
+priv const QUIET: u32 = 4u32
+
+@derive(Copy)
+pub struct Director {
+    pub source: u32 = 4u32
+    pub section: u32 = GROOVE
+    pub confidence: f32 = 0.0
+    pub pace: f32 = 1.0
+    pub period: f32 = 0.5
+    pub gap: f32 = 9.0
+    pub span: f32 = 0.0
+    pub counted_age: f32 = 9.0
+    pub loose_sec: f32 = 0.0
+    pub quiet: f32 = 0.0
+    pub bed: f32 = 0.0
+    pub roll: f32 = 0.0
+    pub landing: f32 = 0.0
+    pub onsets: u32 = 0u32
+    pub foundation: u32 = 0u32
+    pub phrase: u32 = 0u32
+    pub landed: bool = false
+    pub counted: bool = false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn listen_section(mut d: Director, m: AudioMetrics, dt: f32) {
+    if m.audio_source != d.source {
+        // Never carry a pending return from the mic into the synth, or vice versa.
+        let speed = d.pace
+        d = Director { source: m.audio_source, pace: speed }
+    }
+    let synth = m.audio_source == 2u32
+    let waiting = m.audio_source == 3u32
+    let clock = m.bpm_x10 != 0u32 && !waiting
+    if clock {
+        let period = beat_duration_sec(m.bpm_x10, m.audio_source)
+        if period < d.period * 0.90 || period > d.period * 1.10 {
+            d.phrase = 0u32
+        }
+        d.period = period
+    }
+    let audible = !waiting && (synth || m.input_level > 0.012 || m.mid > 0.025 || m.energy > 0.025)
+    d.gap = clamp_f32(d.gap + dt, 0.0, 60.0)
+    d.counted_age = clamp_f32(d.counted_age + dt, 0.0, 60.0)
+    d.landing = clamp_f32(d.landing - dt, 0.0, 1.25)
+    d.quiet = if audible { 0.0 } else { clamp_f32(d.quiet + dt, 0.0, 3.0) }
+    d.landed = false
+    d.counted = false
+    let hit = !waiting && m.beat_trigger && (synth || m.kick >= 0.32 || m.drop_trigger)
+    // A sparse kick pattern has its own spacing, even with a known BPM.
+    // Follow the longest recent interval. Its peak decays per onset, not
+    // per frame. Never learn a breakdown as the normal step between kicks.
+    let span = if d.span > d.period { d.span } else { d.period }
+    let withdrawn = d.gap > span * 1.20 && d.gap > d.period * 1.35
+    let long_gap = d.gap > span * 1.78 && d.gap > d.period * 2.15
+    // Require a musical bed under the missing kick. Bare clock loss, one
+    // skipped beat, silence and a sustained bass note are not a breakdown.
+    // Fade immediately but hold the evidence through a DJ's short mute.
+    // A real onset must still arrive. The two-beat boundary is inclusive.
+    if waiting || d.quiet > 2.0 * d.period + 0.0001 {
+        d.onsets = 0u32
+        d.foundation = 0u32
+        d.span = 0.0
+        d.bed = 0.0
+        d.roll = 0.0
+        d.landing = 0.0
+    } else if audible && !hit && withdrawn && d.foundation >= 3u32 {
+        if (m.mid > 0.055 || m.buildup > 0.18 || m.treble_lift > 0.1) && m.bass < 0.36 {
+            d.bed = clamp_f32(d.bed + dt, 0.0, 2.0)
+        } else {
+            d.bed = clamp_f32(d.bed - dt * 1.5, 0.0, 2.0)
+        }
+    }
+    // Only an observed kick can land. A strong kick ending a roll over a
+    // continuing groove must also be a full-band accent as the roll recedes.
+    if hit {
+        let rested = long_gap && d.bed >= 0.30
+        let resolved = d.roll >= 0.53 && m.buildup < 0.36 && m.drop_trigger
+        if !synth && d.foundation >= 3u32 && d.landing == 0.0 && (rested || resolved)
+            && (m.kick >= 0.56 || m.drop_trigger) {
+            d.landed = true
+            d.landing = 1.25
+            d.foundation = 0u32
+            d.roll = 0.0
+        }
+        // Very sparse attacks count for selection but cannot build a new
+        // return. Preserve a fully established groove through a weak kick.
+        // Tolerate accumulation error at the inclusive 2.5-second boundary.
+        if d.gap >= 0.18 && d.onsets < 3u32 { d.onsets += 1u32 }
+        if d.gap > 2.5001 && d.foundation < 4u32 { d.foundation = 0u32 }
+        if d.foundation > 0u32 && !d.landed {
+            d.span *= 0.95
+            if d.gap > d.span && d.gap <= 2.5001 { d.span = d.gap }
+        }
+        if d.gap >= 0.18 && d.foundation < 4u32 { d.foundation += 1u32 }
+        d.bed = 0.0
+        d.gap = 0.0
+    }
+    if audible && d.landing == 0.0 {
+        let slope: f32 = if m.buildup > d.roll { 7.0 } else { 2.2 }
+        d.roll += (m.buildup - d.roll) * clamp_f32(dt * slope, 0.0, 1.0)
+    }
+    let trust = if synth { 1.0 } else { m.prediction }
+    let freshness = 1.0 - smoothstep01((d.gap / d.period - 1.35) / 1.65)
+    d.confidence = if clock && d.quiet < 0.30 { clamp_f32(trust * freshness, 0.0, 1.0) } else { 0.0 }
+    if d.landed || d.quiet >= 0.30 || long_gap {
+        d.phrase = 0u32
+    }
+    // Count audible time since the last opportunity, independently of
+    // short confidence fluctuations. Only an observed attack may spend it.
+    if d.quiet >= 0.30 || d.landed {
+        d.loose_sec = 0.0
+    } else if audible {
+        d.loose_sec = clamp_f32(d.loose_sec + dt, 0.0, 12.0)
+    }
+    if hit && d.confidence >= 0.5 && d.counted_age >= d.period * 0.67 {
+        d.counted = true
+        d.counted_age = 0.0
+        d.phrase = (d.phrase + 1u32) % 16u32
+    } else if hit && audible && d.confidence < 0.5 && d.counted_age >= 0.32 {
+        // No invented tempo. Sparse opportunities require an actual low
+        // onset over an established rhythm and 12 s of unlocked sound.
+        d.counted = true
+        d.counted_age = 0.0
+    }
+
+    // Integrate speed into distance. Never multiply a camera position by
+    // a changing gain. The release accelerates quickly, the retreat breathes.
+    let goal: f32 = 1.0
+    d.section = GROOVE
+    if waiting || d.quiet >= 0.30 {
+        d.section = QUIET
+        // A cold start with no musical history keeps the neutral rate.
+        if d.foundation > 0u32 || d.roll > 0.0 || d.pace != 1.0 { goal = 0.66 }
+    } else if d.landing > 0.0 {
+        d.section = RETURN
+        goal = 1.0 + 0.28 * smoothstep01(d.landing / 1.25)
+    } else if d.roll > 0.14 {
+        d.section = ROLL
+        goal = 0.80 + d.roll * 0.26
+    } else if d.bed > 0.16 || (!synth && d.gap > span * 1.50 && d.gap > d.period * 1.7 && d.foundation >= 3u32 && !hit) {
+        d.section = BREAK
+        goal = 0.60
+    }
+    let response: f32 = if d.section == RETURN { 10.0 } else { 3.2 }
+    d.pace += (goal - d.pace) * (1.0 - std.f32.exp(-response * dt))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn stage_open(vj: PerpetualVj) -> bool {
+    !vj.blackout_target && vj.manual_blackout < 0.01 && vj.pad_lt_target < 0.99 && vj.pad_lt < 0.99
+}
+
+@budget(max_heap_allocs: 0)
+priv fn direct_set(mut vj: PerpetualVj, m: AudioMetrics, dt: f32) {
+    listen_section(mut vj.director, m, dt)
+    if !vj.auto_vj || !vj.director.counted { return }
+    vj.scene_beats += 1u64
+    vj.palette_beats += 1u64
+    let loose = vj.director.confidence < 0.5
+    if loose {
+        if vj.director.loose_sec < 11.999 || vj.director.onsets < 3u32 { return }
+        vj.director.phrase = 0u32
+    } else if vj.director.phrase != 0u32 {
+        return
+    }
+    vj.director.loose_sec = 0.0
+    if vj.director.section != GROOVE || !stage_open(vj)
+        || vj.scene_morphing || vj.palette_morphing || vj.mood_transitioning
+        || vj.auto_blend < 0.999 || vj.drop_sources != 0u32 || vj.drop_request > 0.0
+        || vj.drop_strength > 0.0 || m.buildup >= 0.14 || m.drop_trigger && m.audio_source == 2u32 {
+        return
+    }
+    // One action at most. Hold longer when a soft passage offers little
+    // contrast. A player palette edit restarts its own protection interval.
+    let dwell: u64 = if loose || m.energy < 0.25 { 48u64 } else { 32u64 }
+    if vj.scene_beats >= dwell {
+        let next_world = pick_auto_world(mut vj)
+        vj.last_auto_world = vj.scene_a
+        begin_scene_morph(mut vj, next_world)
+    } else if vj.palette_beats >= 16u64 {
+        let offset = 1u32 + (next_rand(mut vj) % (PALETTE_COUNT - 1u32))
+        begin_palette_morph(mut vj, (vj.palette_a + offset) % PALETTE_COUNT, 0.25)
+    } else {
+        vj.symmetry_target = 3.0 + (next_rand(mut vj) % 6u32).to_f32()
+    }
+}

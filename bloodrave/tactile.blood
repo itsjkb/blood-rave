@@ -11,6 +11,10 @@ priv const FACES: u32 = BTN_A | BTN_B | BTN_X | BTN_Y
 
 @derive(Copy)
 pub struct Tactile {
+    // One-shot AppKit control feedback. The last change wins within a poll.
+    pub notice: u32 = 0u32
+    pub value: u32 = 0u32
+    pub spread_bumpers: u32 = 0u32
     pub center: u32 = 0u32
     pub elapsed: f32 = 0.0
     pub consumed: bool = false
@@ -26,6 +30,24 @@ pub struct Tactile {
     pub pad_press: u32 = 0u32
 }
 
+// Keep these IDs in step with the live controls in vj_guidance.h.
+priv const SHOW_WORLD: u32 = 1u32
+priv const SHOW_MOOD: u32 = 2u32
+priv const SHOW_SPREAD: u32 = 3u32
+priv const SHOW_PALETTE: u32 = 4u32
+priv const SHOW_MIRROR: u32 = 5u32
+priv const SHOW_KALEIDO: u32 = 6u32
+priv const SHOW_TILE: u32 = 7u32
+priv const SHOW_WARP: u32 = 8u32
+priv const SHOW_ENERGY: u32 = 9u32
+priv const SHOW_AUTO: u32 = 10u32
+priv const SHOW_CLEAR: u32 = 11u32
+
+priv fn announce(mut v: PerpetualVj, kind: u32, value: u32) {
+    v.touch.notice = kind
+    v.touch.value = value
+}
+
 priv fn direct_pad(mut v: PerpetualVj, d: u32, center: u32) {
     let x = d & (BTN_LEFT | BTN_RIGHT)
     let y = d & (BTN_UP | BTN_DOWN)
@@ -34,24 +56,40 @@ priv fn direct_pad(mut v: PerpetualVj, d: u32, center: u32) {
     if center == BTN_VIEW {
         if horizontal {
             v.color_spread = (v.color_spread + (if x == BTN_LEFT { 3u32 } else { 1u32 })) % 4u32
+            announce(mut v, SHOW_SPREAD, v.color_spread)
         }
         if vertical {
             let offset = if y == BTN_UP { 1u32 } else { PALETTE_COUNT - 1u32 }
             begin_palette_morph(mut v, (current_palette_target(v) + offset) % PALETTE_COUNT, 2.5)
+            announce(mut v, SHOW_PALETTE, current_palette_target(v))
         }
     } else if center == BTN_MENU {
-        if x == BTN_LEFT { v.fx_mirror = (v.fx_mirror + 1u32) % 3u32 }
-        if x == BTN_RIGHT { v.fx_kaleido = (v.fx_kaleido + 1u32) % 4u32 }
-        if y == BTN_UP { v.fx_tile = (v.fx_tile + 1u32) % 3u32 }
-        if y == BTN_DOWN { v.fx_warp = (v.fx_warp + 1u32) % 4u32 }
+        if x == BTN_LEFT {
+            v.fx_mirror = (v.fx_mirror + 1u32) % 3u32
+            announce(mut v, SHOW_MIRROR, v.fx_mirror)
+        }
+        if x == BTN_RIGHT {
+            v.fx_kaleido = (v.fx_kaleido + 1u32) % 4u32
+            announce(mut v, SHOW_KALEIDO, v.fx_kaleido)
+        }
+        if y == BTN_UP {
+            v.fx_tile = (v.fx_tile + 1u32) % 3u32
+            announce(mut v, SHOW_TILE, v.fx_tile)
+        }
+        if y == BTN_DOWN {
+            v.fx_warp = (v.fx_warp + 1u32) % 4u32
+            announce(mut v, SHOW_WARP, v.fx_warp)
+        }
     } else if center == 0u32 {
         if horizontal {
             let offset = if x == BTN_RIGHT { 1u32 } else { SCENE_COUNT - 1u32 }
             enter_manual_scene(mut v, (current_scene_target(v) + offset) % SCENE_COUNT)
+            announce(mut v, SHOW_WORLD, current_scene_target(v))
         }
         if vertical {
             let offset = if y == BTN_UP { 1u32 } else { MOOD_COUNT - 1u32 }
             request_mood(mut v, (v.mood_target + offset) % MOOD_COUNT)
+            announce(mut v, SHOW_MOOD, v.mood_target)
         }
     }
 }
@@ -82,22 +120,44 @@ priv fn route_centers(mut v: PerpetualVj, mut p: VjInput, pressed: u32, cancel: 
         let known = (p.modifiers >> 8u32) & DIRECTIONS
         let view = if (t.center & BTN_VIEW) != 0u32 { d & (p.modifiers | ~known) } else { 0u32 }
         let menu = if (t.center & BTN_MENU) != 0u32 { d & ((p.modifiers >> 4u32) | ~known) } else { 0u32 }
-        if d != 0u32 {
+        // View + bumpers duplicates spread for a two-handed grip. Capture
+        // the modifier at the bumper edge even when both releases arrive here.
+        let bumpers = BTN_LB | BTN_RB
+        let observed = p.modifiers >> 16u32
+        let chord = if (t.center & BTN_VIEW) != 0u32 {
+            pressed & bumpers & (p.modifiers | ~observed)
+        } else { 0u32 }
+        if d != 0u32 || chord != 0u32 {
+            t.spread_bumpers |= chord & p.held
+            p.pressed &= ~chord
+            if d == 0u32 && t.center == BTN_VIEW && chord != bumpers {
+                let step = if chord == BTN_LB { BTN_LEFT } else { BTN_RIGHT }
+                direct_pad(mut v, step, BTN_VIEW)
+            }
             direct_pad(mut v, view & ~menu, BTN_VIEW)
             direct_pad(mut v, menu & ~view, BTN_MENU)
             direct_pad(mut v, d & ~(view | menu), 0u32)
             t.panel = 0u32
             t.consumed = true
             p.pressed &= ~DIRECTIONS
+        } else if !t.consumed && t.elapsed >= 0.44999 && (p.held & FACES) != 0u32 {
+            t.consumed = true
         } else if !t.consumed && t.elapsed >= 0.44999 {
+            // A pending modifier must not open settings over a held voice.
             t.panel = if t.center == BTN_VIEW { 1u32 } else { 2u32 }
             t.row = 0u32
             t.consumed = true
         }
         if (p.released & t.center) != 0u32 {
             if !t.consumed && !t.dismiss {
-                if t.center == BTN_VIEW { resume_auto_vj(mut v) }
-                if t.center == BTN_MENU { clear_all_fx(mut v) }
+                if t.center == BTN_VIEW {
+                    resume_auto_vj(mut v)
+                    announce(mut v, SHOW_AUTO, 0u32)
+                }
+                if t.center == BTN_MENU {
+                    clear_all_fx(mut v)
+                    announce(mut v, SHOW_CLEAR, 0u32)
+                }
             }
             t.center &= p.held
             t.consumed = true
@@ -126,6 +186,8 @@ priv fn route_centers(mut v: PerpetualVj, mut p: VjInput, pressed: u32, cancel: 
             }
         }
     }
+    t.notice = v.touch.notice
+    t.value = v.touch.value
     v.touch = t
 }
 

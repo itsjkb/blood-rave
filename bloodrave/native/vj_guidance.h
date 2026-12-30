@@ -160,6 +160,78 @@ static CGFloat inputX(VjCue c, CGFloat line, CGFloat unit) {
 
 // Independent pass-through view at the TV-safe right margin. Only the
 // actual struck buttons light. A held voice never disappears mid-gesture.
+static const char *kMoodNames[5] = { "JUNGLE", "BEACH", "LOUNGE", "CLUB", "WAREHOUSE" };
+static const char *kScenes[VJ_WORLD_COUNT] = {
+    "1 TUNNEL", "2 FRACTAL", "3 LATTICE", "4 VORTEX",
+    "5 JELLY", "6 CORAL", "7 NEBULA", "8 MYCELIA",
+    "9 LASER", "10 CIRCUIT", "11 FLUX", "12 ECLIPSE",
+    "13 NEON CORRIDOR", "14 NEON GRID", "15 NEON ORBITAL CAVE", "16 NEON TUNNEL", "17 DISCO BALL",
+    "18 SUSPENSION", "19 FERROTIDE", "20 PENDULUM", "21 STEPWELL", "22 GROOVE", "23 FREEFALL"
+};
+static const char *kPalettes[8] = {
+    "BLOOD NEON", "CYBER ACID", "ULTRAVIOLET", "SOLAR MELT",
+    "DEEP ABYSS", "BIOLUME", "MYCELIA", "SAKURA"
+};
+static const char *kColorNames[4] = { "1-TONE", "2-TONE", "3-TONE", "RAINBOW" };
+
+// One noninteractive local readout. Never submitted to the Metal capture pass.
+@interface VjControlView : NSView {
+    NSString *_title, *_detail;
+    double _until;
+}
+- (void)present:(VjCue)c at:(double)now;
+@end
+
+@implementation VjControlView
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)p { (void)p; return nil; }
+- (void)present:(VjCue)c at:(double)now {
+    if (!(c.marks & VJ_DIAMOND) || c.lesson || VJ_PANEL(c) ||
+        (c.marks & (1u | VJ_DARK | VJ_CANCELLED))) {
+        _until = 0;
+        self.hidden = YES;
+        return;
+    }
+    if (c.notice) {
+        // See SHOW_* in tactile.blood. Values describe the requested destination,
+        // including when a second tap arrives during a blend.
+        unsigned n = c.value;
+        switch (c.notice) {
+            case 1: _title=@"WORLD"; _detail=@(kScenes[n % VJ_WORLD_COUNT]); break;
+            case 2: _title=@"MOOD"; _detail=@(kMoodNames[n % 5]); break;
+            case 3: _title=@"COLOR"; _detail=@(kColorNames[n % 4]); break;
+            case 4: _title=@"PALETTE"; _detail=@(kPalettes[n % 8]); break;
+            case 5: _title=@"MIRROR"; _detail=@[@"Off",@"Horizontal",@"Quad"][n % 3]; break;
+            case 6: _title=@"KALEIDOSCOPE"; _detail=@[@"Off",@"4×",@"6×",@"8×"][n % 4]; break;
+            case 7: _title=@"TILE"; _detail=@[@"Off",@"2×2",@"3×3"][n % 3]; break;
+            case 8: _title=@"WARP"; _detail=@[@"Off",@"Liquid",@"Prism",@"Spiral"][n % 4]; break;
+            case 9: _title=@"ENERGY"; _detail=[NSString stringWithFormat:@"%.2f×", n*.01]; break;
+            case 10: _title=@"WORLD"; _detail=@"Auto-VJ"; break;
+            case 11: _title=@"EFFECTS"; _detail=@"Cleared"; break;
+            default: return;
+        }
+        _until = now + 1.15;
+        self.needsDisplay = YES;
+    }
+    self.hidden = now >= _until;
+    if (self.hidden) return;
+    NSSize z = self.superview.bounds.size;
+    CGFloat k = MIN(z.width / 1920, z.height / 1080);
+    NSRect frame = NSMakeRect(round(z.width*.054),round(z.height*.81),440*k,106*k);
+    if (!NSEqualRects(self.frame,frame)) {
+        self.frame = frame;
+        self.bounds = NSMakeRect(0,0,440,106);
+    }
+    self.alphaValue = MIN(1.,(_until-now)/.35);
+}
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    pill(self.bounds,20,ink(0x070b14,.9));
+    cueText(_title,NSMakeRect(22,10,396,35),22,NSFontWeightSemibold,ink(0x63ffcd,1),NO);
+    cueText(_detail,NSMakeRect(22,43,396,54),40,NSFontWeightBold,ink(0xffffff,1),NO);
+}
+@end
+
 @interface VjButtonView : NSView {
     double _hit[4], _last;
     uint32_t _held;
@@ -282,7 +354,7 @@ static CGFloat inputX(VjCue c, CGFloat line, CGFloat unit) {
     cueText(settings ? @"Performance settings" : @"Play the scene", NSMakeRect(52,26,860,72),49,NSFontWeightBold,paper,NO);
     cueText(c.pad ? @"Menu   Close" : @"Esc   Close", NSMakeRect(945,34,257,60),30,NSFontWeightMedium,muted,YES);
     if (settings) {
-        NSArray *names = @[@"Learn the gestures",@"Performance Assist",@"Button diamond",@"Controller vibration",@"Invert once"];
+        NSArray *names = @[@"Learn the gestures",@"Performance Assist",@"Button diamond and control labels",@"Controller vibration",@"Invert once"];
         NSArray *values = @[@"Start practice",cueMode(c.mode),c.marks & VJ_DIAMOND ? @"On" : @"Off",
             c.marks & VJ_VIBRATE ? @"On if supported" : @"Off",@"Play"];
         for (unsigned i=0;i<5;i++) {
@@ -304,8 +376,8 @@ static CGFloat inputX(VjCue c, CGFloat line, CGFloat unit) {
         cueText(buttons[i],NSMakeRect(x,122,276,56),31,NSFontWeightBold,ink(colors[i],1),YES);
         cueText(verbs[i],NSMakeRect(x,174,276,54),36,NSFontWeightSemibold,paper,YES);
     }
-    NSArray *labels = @[@"D-pad",@"View + D-pad",@"Menu + D-pad",@"LT  /  RT",@"LB  /  RB"];
-    NSArray *hints = @[@"← →   World          ↑ ↓   Mood",@"← →   Spread        ↑ ↓   Palette",
+    NSArray *labels = @[@"D-pad",@"Hold View",@"Menu + D-pad",@"LT  /  RT",@"LB  /  RB"];
+    NSArray *hints = @[@"← →   World          ↑ ↓   Mood",@"← → or LB / RB   Spread      ↑ ↓   Palette",
         @"←  Mirror     →  Kaleido     ↑  Tile     ↓  Warp",@"Contract and dim     /     Expand and accelerate",
         @"Lower and raise energy     ·     Both reset to 1×"];
     for (int i=0;i<5;i++) {

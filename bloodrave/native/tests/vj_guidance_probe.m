@@ -196,6 +196,9 @@ int main(void) {
         VjButtonView *buttons = [[VjButtonView alloc] initWithFrame:NSZeroRect];
         [stage addSubview:buttons];
         g_vj.buttons = buttons;
+        VjControlView *control = [[VjControlView alloc] initWithFrame:NSZeroRect];
+        [stage addSubview:control];
+        g_vj.control = control;
         VjCue invite = {.invite = 1};
         vj_present_cue(&invite);
         assert(!view.hidden && ![prefs boolForKey:@"invited23"]);
@@ -205,6 +208,23 @@ int main(void) {
         [prefs removeObjectForKey:@"invited23"];
         for (int scale=1;scale<=2;++scale) @autoreleasepool {
             stage.frame = NSMakeRect(0,0,1920*scale,1080*scale);
+            VjCue change = {.marks=VJ_DIAMOND,.notice=9,.value=120};
+            [control present:change at:1.0];
+            assert(!control.hidden && ![control hitTest:NSZeroPoint] && NSContainsRect(stage.bounds,control.frame));
+            render(control,@"energy");
+            change.notice=1;
+            change.value=14;
+            [control present:change at:1.5];
+            render(control,@"world");
+            change.notice=0;
+            [control present:change at:2.4];
+            assert(!control.hidden && control.alphaValue>0 && control.alphaValue<1);
+            [control present:change at:2.7];
+            assert(control.hidden);
+            change.notice=3;
+            change.marks |= VJ_DARK;
+            [control present:change at:3.0];
+            assert(control.hidden);
             for (int i=1;i<=2;i++) {
                 VjCue card = {.marks=(i<<14)|(2<<16)|VJ_DIAMOND|VJ_VIBRATE,.pad=1};
                 vj_present_cue(&card);
@@ -274,7 +294,7 @@ int main(void) {
             [stage keyDown:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagShift
                 timestamp:0 windowNumber:0 context:nil characters:s charactersIgnoringModifiers:s isARepeat:NO keyCode:keys[i]]];
             VjInput next=[stage takePendingInput];
-            assert(next.mood_request==i+1 && next.scene_key==UINT32_MAX);
+            assert(next.mood_request==(uint32_t)i+1 && next.scene_key==-1);
         }
         puts("Shift+1..5 selects each mood and leaves world unchanged");
         build_hud_overlay(stage);

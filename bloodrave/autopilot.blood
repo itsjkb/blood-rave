@@ -159,6 +159,8 @@ pub struct VjFrame {
 pub struct PerpetualVj {
     pub practice: Practice = Practice {}
     pub time_sec: f32 = 0.0
+    pub director: Director = Director {}
+    pub last_auto_world: u32 = SCENE_COUNT
     pub auto_vj: bool = true
     pub hud_visible: bool = false
     pub blackout_target: bool = false
@@ -415,6 +417,10 @@ priv fn resume_auto_vj(mut vj: PerpetualVj) {
     let beat_sec = beat_duration_sec(vj.current_bpm_x10, vj.current_audio_source)
     if !vj.auto_vj {
         vj.auto_vj = true
+        vj.scene_beats = 0u64
+        vj.palette_beats = 0u64
+        vj.director.phrase = 0u32
+        vj.director.loose_sec = 0.0
         vj.auto_blend_start = vj.auto_blend
         vj.auto_blend_progress = 0.0
         vj.auto_blend_duration = beat_sec
@@ -510,13 +516,16 @@ priv fn pick_auto_world(mut vj: PerpetualVj) -> u32 {
         let start = (r >> 2u32) % count
         for k in 0..count {
             let candidate = favored_world_for_mood(vj.mood_target, start + k)
-            if candidate != vj.scene_a {
+            if candidate != vj.scene_a && candidate != vj.last_auto_world {
                 return candidate
             }
         }
     }
     // 25%: explore any other world
     let offset = 1u32 + ((r >> 4u32) % (SCENE_COUNT - 1u32))
+    if (vj.scene_a + offset) % SCENE_COUNT == vj.last_auto_world {
+        offset = 1u32 + offset % (SCENE_COUNT - 1u32)
+    }
     (vj.scene_a + offset) % SCENE_COUNT
 }
 
@@ -727,7 +736,11 @@ priv fn step_drop(mut vj: PerpetualVj, m: AudioMetrics, dt: f32) {
     // even masked edges, so releasing a charge cannot replay an automatic hit.
     let auto_edge = m.drop_trigger && !vj.drop_auto_prev
     vj.drop_auto_prev = m.drop_trigger
-    let automatic = auto_edge && vj.drop_sources == 0u32 && vj.drop_request == 0.0 && vj.drop_flash <= 1.0
+    let accent = if !vj.auto_vj { auto_edge } else {
+        stage_open(vj) && vj.drop_strength == 0.0
+            && (if m.audio_source == 2u32 { auto_edge } else { vj.director.landed })
+    }
+    let automatic = accent && vj.drop_sources == 0u32 && vj.drop_request == 0.0 && vj.drop_flash <= 1.0
     if vj.drop_request > 0.0 || automatic {
         vj.drop_scale = if automatic { 1.0 } else { 0.60 + 0.40 * vj.reserve }
         vj.drop_direction = if automatic { 0.0 } else { release_direction(m, beat_sec) }
@@ -742,10 +755,6 @@ priv fn step_drop(mut vj: PerpetualVj, m: AudioMetrics, dt: f32) {
         vj.drop_echo_due = beat_sec
         vj.drop_flash = vj.drop_strength
         vj.particle_force = clamp_f32(vj.particle_force + 1.6 * vj.drop_strength, 0.2, 3.4)
-        if automatic && vj.auto_vj && !vj.palette_morphing {
-            let offset = 1u32 + (next_rand(mut vj) % (PALETTE_COUNT - 1u32))
-            begin_palette_morph(mut vj, (vj.palette_a + offset) % PALETTE_COUNT, 0.85)
-        }
     } else if vj.drop_strength > 0.0 {
         vj.drop_age += dt
         if vj.drop_echo_age >= 0.0 {
@@ -891,13 +900,14 @@ priv fn apply_gamepad_input(mut vj: PerpetualVj, inp: VjInput) -> bool {
     if (pressed & DIRECTIONS) != 0u32 { direct_pad(mut vj, pressed & DIRECTIONS, 0u32) }
     let bumpers = BTN_LB | BTN_RB
     if (pressed & bumpers) != 0u32 {
-        if ((held | pressed) & bumpers) == bumpers {
+        if (((held & ~vj.touch.spread_bumpers) | pressed) & bumpers) == bumpers {
             set_energy_target(mut vj, ENERGY_DEFAULT)
         } else if (pressed & BTN_LB) != 0u32 {
             set_energy_target(mut vj, step_energy_down(vj.intensity_target))
         } else {
             set_energy_target(mut vj, step_energy_up(vj.intensity_target))
         }
+        announce(mut vj, SHOW_ENERGY, (vj.intensity_target * 100.0 + 0.5).to_u32())
     }
     if (pressed & BTN_R3) != 0u32 { vj.fx_edge = 1u32 - vj.fx_edge }
     if (pressed & BTN_SHARE) != 0u32 { vj.invert_pulse = 1.0 }
@@ -924,11 +934,15 @@ pub fn PerpetualVj.apply_input(mut vj: PerpetualVj, input: VjInput, mut audio: A
     }
     // A release followed by a press between polls makes a fresh hold.
     vj.pad_stale_held_mask &= ~(inp.pressed & inp.released)
+    // A spread chord consumes its bumper until that physical press ends.
+    // Retire it before routing fresh edges, even on a release + re-press.
+    vj.touch.spread_bumpers &= inp.held & ~inp.pressed
     route_guidance(mut vj, mut inp, mut audio)
     let valid = inp.connected != 0u32 && vj.pad_connected_prev
     let ready = if valid { FACES & ~vj.pad_stale_held_mask } else { 0u32 }
     let cancel = (inp.flags & DROP_CANCEL) != 0u32 || (vj.pad_connected_prev && !valid)
     read_faces(mut vj.touch, inp, ready, cancel)
+    if cancel || !valid { vj.touch.spread_bumpers = 0u32 }
     if cancel {
         vj.surface = Envelope {}
         vj.scatter = Envelope {}
@@ -1004,6 +1018,8 @@ pub fn PerpetualVj.apply_input(mut vj: PerpetualVj, input: VjInput, mut audio: A
     // Apply Xbox controller gestures, chords, energy ladder, and mood selection
     let left_stick_active = apply_gamepad_input(mut vj, inp)
 
+    if current_palette_target(vj) != old_palette { vj.palette_beats = 0u64 }
+
     // Sample raw, reconnect-filtered trigger targets before smoothing.
     // Palette changes still start immediately, including on a release frame.
     if vj.drop_sources != 0u32 || vj.released_hold {
@@ -1064,6 +1080,11 @@ pub fn PerpetualVj.apply_input(mut vj: PerpetualVj, input: VjInput, mut audio: A
 priv fn damp_axis(value: f32, target: f32, alpha: f32) -> f32 {
     let next = value + (target - value) * alpha
     if target == 0.0 && next > -0.002 && next < 0.002 { 0.0 } else { next }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn PerpetualVj.auto_rate(vj: PerpetualVj) -> f32 {
+    1.0 + (vj.director.pace - 1.0) * vj.auto_blend
 }
 
 @budget(max_heap_allocs: 0)
@@ -1136,25 +1157,7 @@ pub fn PerpetualVj.step(
     let mood_cam_speed = w0 * 0.65 + beach * 0.55 + w1 * 0.35 + w2 * 1.15 + w3 * 0.85
     let mood_beat_resp = w0 * 0.75 + beach * 0.60 + w1 * 0.45 + w2 * 1.20 + w3 * 1.10
 
-    if m.beat_trigger {
-        vj.scene_beats += 1u64
-        vj.palette_beats += 1u64
-
-        if vj.auto_vj {
-            if (vj.scene_beats % 16u64) == 0u64 {
-                let r = next_rand(mut vj)
-                vj.symmetry_target = 3.0 + (r % 6u32).to_f32()
-            }
-            if vj.scene_beats >= 32u64 && !vj.scene_morphing {
-                let target_scene = pick_auto_world(mut vj)
-                begin_scene_morph(mut vj, target_scene)
-            }
-            if vj.palette_beats >= 24u64 && !vj.palette_morphing {
-                let offset = 1u32 + (next_rand(mut vj) % (PALETTE_COUNT - 1u32))
-                begin_palette_morph(mut vj, (vj.palette_a + offset) % PALETTE_COUNT, 0.25)
-            }
-        }
-    }
+    direct_set(mut vj, m, dt)
 
     // Use the actual input interval for rhythm, independently of the 50 ms simulation cap.
     step_drop(mut vj, m, clamp_f32(dt_raw, 0.0, 0.1))
@@ -1239,14 +1242,19 @@ pub fn PerpetualVj.step(
     }
     // Let the camera lean into a reliable downbeat. Prediction only modulates
     // travel, never presses, beat counters, geometry attacks or the drop clock.
-    let anticipation = m.prediction * std.f32.cos(TAU * (m.beat_phase + 0.09))
-    let forward_speed = (1.65 + (m.energy * 2.4 + m.kick * 3.2 + vj.drop_flash * 4.5 + travel * 1.8 + anticipation * 0.38) * mood_beat_resp)
+    let trusted = if m.audio_source == 2u32 { m.prediction } else {
+        m.prediction + (vj.director.confidence - m.prediction) * vj.auto_blend
+    }
+    let anticipation = trusted * std.f32.cos(TAU * (m.beat_phase + 0.09))
+    let base_speed = (1.65 + (m.energy * 2.4 + m.kick * 3.2 + vj.drop_flash * 4.5 + travel * 1.8 + anticipation * 0.38) * mood_beat_resp)
         * mood_cam_speed
-        * energy_scale
-    vj.cam_z += dt * forward_speed * rate
+    vj.cam_z += dt * (base_speed * energy_scale) * rate
     // Carry a bounded forward distance through silence and scene changes.
     // A gate is one depth unit. Triggers alter velocity, never position.
-    vj.gate_depth += dt * rate * (0.53 + 0.20 * clamp_f32(forward_speed, 0.10, 6.75))
+    // Bound the music before scaling the entire passage. Otherwise loud
+    // beats pin adjacent stops to the same speed and quiet travel barely changes.
+    let passage_speed = 0.53 + 0.20 * clamp_f32(base_speed, 0.10, 6.75)
+    vj.gate_depth += dt * rate * passage_speed * energy_scale
     if vj.gate_depth >= 64.0 { vj.gate_depth -= 64.0 }
 
     // Cap ambient roll rate before adding manual right-stick X roll (±180°/s = ±PI rad/s)
